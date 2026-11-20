@@ -413,14 +413,15 @@ const AnnotationWorkbench = ({ tagGroups }: {
                   .filter((t) => t.enabled)
                   .map((tag) => {
                     const selected = (selections[group.id] || []).includes(tag.id)
+                    const c = group.color || '#22c55e'
                     return (
                       <button
                         key={tag.id}
                         className={`aw-tag-chip ${selected ? 'aw-tag-chip--active' : ''}`}
                         style={
                           selected
-                            ? { background: group.color || '#22c55e', borderColor: group.color }
-                            : undefined
+                            ? { background: c, color: '#fff', borderColor: 'transparent' }
+                            : { background: `${c}26`, color: c, borderColor: 'transparent' }
                         }
                         onClick={() => toggleTag(group, tag.id)}
                       >

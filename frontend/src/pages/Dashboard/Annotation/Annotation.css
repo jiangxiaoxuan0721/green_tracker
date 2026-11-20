@@ -123,26 +123,26 @@
   opacity: 0.35;
 }
 
+/* 状态徽章风格（对齐任务管理 StatusBadge）：浅底色 + 语义色文字，无描边 */
 .label-schema-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  background: transparent;
+  border: none;
+  color: var(--text-primary);
+  cursor: inherit;
+}
+
+.label-schema-badge-text {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   padding: 3px 9px;
-  background: var(--bg-main);
-  border: 1px solid var(--border-primary);
-  color: var(--text-primary);
-  cursor: inherit;
-  transition: border-color 0.15s ease, background 0.15s ease;
-}
-
-.label-schema-tag-wrap:hover .label-schema-badge {
-  border-color: var(--primary-color);
-}
-
-.label-schema-badge-text {
-  display: inline-block;
-  border-bottom: 2px solid transparent;
+  border-radius: var(--radius-sm);
   font-weight: 500;
+  font-size: 0.75rem;
+  line-height: 1;
 }
 
 .label-schema-tag--disabled {
@@ -154,13 +154,18 @@
   border: none;
   background: transparent;
   cursor: pointer;
-  color: var(--text-secondary);
+  color: inherit;
+  opacity: 0.65;
   font-size: 0.875rem;
   line-height: 1;
-  padding: 0 0 0 2px;
+  padding: 0;
   display: inline-flex;
   align-items: center;
-  border-radius: 999px;
+}
+
+.label-schema-tag-remove:hover {
+  opacity: 1;
+  color: var(--error-color);
 }
 
 .label-schema-tag-remove:hover {
@@ -626,22 +631,24 @@
   gap: var(--spacing-xs);
 }
 
+/* 标注打标的状态徽章：浅底色 + 语义色文字（未选中），实底色反白（选中） */
 .aw-tag-chip {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   padding: 4px 10px;
-  border: 1px solid var(--border-primary);
-  border-radius: 999px;
-  background: var(--bg-main);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
   color: var(--text-primary);
   font-size: 0.75rem;
+  font-weight: 500;
   cursor: pointer;
   transition: var(--transition-fast);
 }
 
 .aw-tag-chip:hover {
-  border-color: var(--primary-color);
+  filter: brightness(0.95);
 }
 
 .aw-tag-chip--active {

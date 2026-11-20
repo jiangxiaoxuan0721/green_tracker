@@ -256,18 +256,22 @@ const LabelSchemaManager = ({ onGroupsChanged }: { onGroupsChanged?: () => void 
                       >
                         <span
                           className={`label-schema-badge-text ${tag.enabled ? '' : 'label-schema-tag--disabled'}`}
-                          style={tag.color ? { borderColor: tag.color, color: tag.color } : undefined}
+                          style={
+                            tag.color
+                              ? { background: `${tag.color}26`, color: tag.color }
+                              : undefined
+                          }
                         >
                           {tag.label}
+                          <button
+                            type="button"
+                            className="label-schema-tag-remove"
+                            onClick={() => handleDeleteTag(tag.id)}
+                            aria-label={`删除标签 ${tag.label}`}
+                          >
+                            ×
+                          </button>
                         </span>
-                        <button
-                          type="button"
-                          className="label-schema-tag-remove"
-                          onClick={() => handleDeleteTag(tag.id)}
-                          aria-label={`删除标签 ${tag.label}`}
-                        >
-                          ×
-                        </button>
                       </Badge>
                     </span>
                   </Fragment>
