@@ -7,6 +7,8 @@ import logging
 import os
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
+from email.header import Header
+from email.utils import formataddr
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -22,6 +24,23 @@ SMTP_USER = os.getenv("SMTP_USER", "")
 SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
 SMTP_FROM_NAME = os.getenv("SMTP_FROM_NAME", "绿意追踪农业管控云服务平台")
 SMTP_TIMEOUT = int(os.getenv("SMTP_TIMEOUT", "10"))  # SMTP连接超时秒数
+
+
+def _build_from_header() -> str:
+    """
+    构造符合 RFC5322 / RFC2047 的 From 头。
+
+    发件人名含中文等非 ASCII 字符时，必须只编码显示名部分；若连同 <邮箱地址>
+    一起编码，接收方无法解析出有效地址，会被 SMTP 服务端以 550 拒绝。
+    """
+    address = SMTP_USER.strip()
+    display_name = SMTP_FROM_NAME.strip()
+    if not address:
+        return ""
+    if not display_name:
+        return address
+    encoded_name = Header(display_name, "utf-8", maxlinelen=2048).encode()
+    return formataddr((encoded_name, address))
 
 
 def generate_verification_code(length: int = 6) -> str:
@@ -65,7 +84,7 @@ def send_verification_email(to_email: str, code: str, purpose: str = "register")
     try:
         msg = MIMEMultipart()
         msg["Subject"] = subject
-        msg["From"] = f"{SMTP_FROM_NAME} <{SMTP_USER}>"
+        msg["From"] = _build_from_header()
         msg["To"] = to_email
 
         html_content = f"""
@@ -113,7 +132,7 @@ def _send_password_reset_email_sync(to_email: str, code: str) -> bool:
 
     msg = MIMEMultipart()
     msg["Subject"] = f"密码重置验证码：{code} - {SMTP_FROM_NAME}"
-    msg["From"] = f"{SMTP_FROM_NAME} <{SMTP_USER}>"
+    msg["From"] = _build_from_header()
     msg["To"] = to_email
 
     html_content = f"""

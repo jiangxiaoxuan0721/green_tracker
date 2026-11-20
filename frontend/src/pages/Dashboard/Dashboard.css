@@ -126,7 +126,7 @@
   padding: var(--spacing-md);
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-xs);
+  gap: var(--spacing-md);
   border-bottom: 1px solid var(--border-primary);
   position: relative;
   z-index: 10;

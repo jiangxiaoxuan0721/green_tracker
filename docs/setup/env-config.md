@@ -47,8 +47,10 @@
 
 - `VITE_AMAP_KEY` - 高德地图 Web JS API Key（地块地图功能必需）
 - `VITE_AMAP_SERVICE_KEY` - 高德地图 Web服务 API Key（搜索功能必需）
+- `VITE_AMAP_SECURITY_CODE` - 高德安全密钥（jscode），与 `VITE_AMAP_KEY` 在同一应用下配对获取。
+  JSAPI 2.0 的搜索/地理编码等服务插件必需；不配置时地图可显示，但地址搜索会报 INVALID_USER_SCODE
 
-> 申请地址: https://console.amap.com/dev/key/app
+> 申请地址: https://console.amap.com/dev/key/app （对应 Key 右侧「安全密钥」列）
 
 ### 后端API配置
 

@@ -4,11 +4,19 @@ import { useAuth } from '@/hooks/auth/useAuth'
 import { rawDataService } from '@/services/rawDataService'
 import { collectionSessionService } from '@/services/collectionSessionService'
 import { Button, PageHeader } from '@/components/ui'
-import { DataTable, FilterPanel, FilterSelect } from '@/components/business'
+import { DataTable, FilterPanel, FilterInput, FilterSelect } from '@/components/business'
 import ImageThumbnail from '@/components/ui/ImageThumbnail'
 import DataUploadDialog from './DataUploadDialog'
 import '../AdditionalStyles.css'
 import './DataView.css'
+
+const INITIAL_FILTERS = {
+  sessionId: 'all',
+  dataType: 'all',
+  dataSubtype: 'all',
+  startTime: '',
+  endTime: ''
+}
 
 const DataView = () => {
   const { user } = useAuth()
@@ -16,11 +24,7 @@ const DataView = () => {
   const [availableDataTypes, setAvailableDataTypes] = useState([])
   const [availableDataSubtypes, setAvailableDataSubtypes] = useState([])
   
-  const [filters, setFilters] = useState({
-    sessionId: 'all',
-    dataType: 'all',
-    dataSubtype: 'all'
-  })
+  const [filters, setFilters] = useState(INITIAL_FILTERS)
   
   const [currentPage, setCurrentPage] = useState(1)
   const [total, setTotal] = useState(0)
@@ -209,6 +213,10 @@ const DataView = () => {
         session_id: filters.sessionId !== 'all' ? filters.sessionId : undefined,
         data_type: filters.dataType !== 'all' ? filters.dataType : undefined,
         data_subtype: filters.dataSubtype !== 'all' ? filters.dataSubtype : undefined,
+        // datetime-local 值是本地时间字符串（无时区），直接传给后端
+        // 用 datetime.fromisoformat 解析成 naive datetime，与库内 capture_time 一致
+        start_time: filters.startTime || undefined,
+        end_time: filters.endTime || undefined,
         user_id: user.id
       }
       
@@ -296,6 +304,8 @@ const DataView = () => {
         session_id: filters.sessionId !== 'all' ? filters.sessionId : undefined,
         data_type: filters.dataType !== 'all' ? filters.dataType : undefined,
         data_subtype: filters.dataSubtype !== 'all' ? filters.dataSubtype : undefined,
+        start_time: filters.startTime || undefined,
+        end_time: filters.endTime || undefined,
         format
       })
     } catch (err) {
@@ -329,13 +339,10 @@ const DataView = () => {
     ...availableDataSubtypes
   ]
 
+  const isFileRecord = (record) =>
+    record.data_type === 'image' || record.data_type === 'file' || record.data_type === 'video'
+
   const columns = [
-    {
-      title: 'ID',
-      dataIndex: 'id',
-      render: (id) => id ? `${id.slice(0, 6)}...` : '-',
-      style: { width: '80px' }
-    },
     {
       title: '采集时间',
       dataIndex: 'capture_time',
@@ -356,7 +363,7 @@ const DataView = () => {
       dataIndex: 'data_value',
       render: (value, record) => {
         // 如果是图像类型或文件类型，显示文字链接
-        if (record.data_type === 'image' || record.data_type === 'file') {
+        if (isFileRecord(record)) {
           return (
             <ImageThumbnail 
               record={record}
@@ -371,7 +378,9 @@ const DataView = () => {
     },
     {
       title: '数据格式',
-      dataIndex: 'data_format'
+      dataIndex: 'data_format',
+      // 数值型数据统一显示「值」；历史数据未写入 data_format 时同样兜底
+      render: (format, record) => (isFileRecord(record) ? format || '-' : format || '值')
     },
     {
       title: '质量评分',
@@ -434,7 +443,7 @@ const DataView = () => {
         }
       />
 
-      <FilterPanel>
+      <FilterPanel onReset={() => handleFilterChange(INITIAL_FILTERS)}>
         <FilterSelect
           label="采集任务"
           name="sessionId"
@@ -456,6 +465,20 @@ const DataView = () => {
           onChange={(e) => handleFilterChange({ dataSubtype: e.target.value })}
           options={dataSubtypeOptions}
           disabled={!filters.dataType || filters.dataType === 'all'}
+        />
+        <FilterInput
+          label="开始时间"
+          name="startTime"
+          type="datetime-local"
+          value={filters.startTime}
+          onChange={(e) => handleFilterChange({ startTime: e.target.value })}
+        />
+        <FilterInput
+          label="结束时间"
+          name="endTime"
+          type="datetime-local"
+          value={filters.endTime}
+          onChange={(e) => handleFilterChange({ endTime: e.target.value })}
         />
       </FilterPanel>
 

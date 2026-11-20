@@ -180,7 +180,9 @@ def get_raw_data_list_for_frontend(
     page_size: int = 20,
     session_id: Optional[str] = None,
     data_type: Optional[str] = None,
-    data_subtype: Optional[str] = None
+    data_subtype: Optional[str] = None,
+    start_time: Optional[datetime] = None,
+    end_time: Optional[datetime] = None
 ) -> Dict[str, Any]:
     """
     获取原始数据列表（前端展示）
@@ -192,6 +194,8 @@ def get_raw_data_list_for_frontend(
         session_id: 会话ID过滤
         data_type: 数据类型过滤
         data_subtype: 数据子类型过滤
+        start_time: 采集时间下界（含）
+        end_time: 采集时间上界（含）
 
     Returns:
         Dict[str, Any]: 分页数据列表和分页信息
@@ -220,6 +224,12 @@ def get_raw_data_list_for_frontend(
 
     if data_subtype:
         query = query.filter(RawData.data_subtype == data_subtype)
+
+    if start_time:
+        query = query.filter(RawData.capture_time >= start_time)
+
+    if end_time:
+        query = query.filter(RawData.capture_time <= end_time)
 
     # 计算总数
     total_count = query.count()
