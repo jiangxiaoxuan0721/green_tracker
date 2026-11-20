@@ -94,6 +94,14 @@ const unwrap = (resp: { data: { code?: number; data?: unknown; message?: string 
   return body;
 };
 
+/** 从 catch 参数（unknown）提取可读错误信息 */
+export const errMsg = (e: unknown): string =>
+  e instanceof Error
+    ? e.message
+    : typeof e === 'object' && e !== null && 'message' in e
+      ? String((e as { message: unknown }).message)
+      : '请稍后再试';
+
 const annotationService = {
   // ---- 标签组 / 标签 ----
   async getTagGroups(): Promise<AnnotationTagGroup[]> {

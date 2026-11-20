@@ -1,13 +1,15 @@
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback, useRef, SetStateAction } from 'react'
 import { ChevronLeft, ChevronRight, Save, CheckCircle2, Plus } from 'lucide-react'
 import { Button, Input, Select, Modal } from '@/components/ui'
 import { getMinioUrl } from '@/config/minio'
 import annotationService, {
+  errMsg,
   type AnnotationJob,
   type AnnotationTagGroup,
   type BundleListItem,
   type BundleDetail,
-  type AnnotationGroupSelection
+  type AnnotationGroupSelection,
+  type RawDataBrief
 } from '@/services/annotationService'
 import { collectionSessionService } from '@/services/collectionSessionService'
 import useToast from '@/hooks/useToast'
@@ -19,7 +21,9 @@ const isFileLike = (item?: { data_type?: string; object_key?: string } | null) =
  * 标注工作台：左侧数据包队列，中间多模态预览（主题+共生数据），
  * 右侧标签组面板。支持上一个/下一个与 ↑↓ 快速切换，切换前自动暂存。
  */
-const AnnotationWorkbench = ({ tagGroups, onSchemaChanged }) => {
+const AnnotationWorkbench = ({ tagGroups }: {
+  tagGroups: AnnotationTagGroup[]
+}) => {
   const { success: showSuccess, error: showError } = useToast()
 
   const [jobs, setJobs] = useState<AnnotationJob[]>([])
@@ -36,7 +40,7 @@ const AnnotationWorkbench = ({ tagGroups, onSchemaChanged }) => {
 
   // 新建工作向导
   const [showWizard, setShowWizard] = useState(false)
-  const [sessions, setSessions] = useState([])
+  const [sessions, setSessions] = useState<{ id: string; mission_name?: string; mission_type?: string }[]>([])
   const [wizard, setWizard] = useState({
     name: '',
     session_id: '',
@@ -62,7 +66,7 @@ const AnnotationWorkbench = ({ tagGroups, onSchemaChanged }) => {
         setJobId(list[0].id)
       }
     } catch (err) {
-      showError(`加载标注工作失败：${err?.message || '请稍后再试'}`)
+      showError(`加载标注工作失败：${errMsg(err)}`)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -86,7 +90,7 @@ const AnnotationWorkbench = ({ tagGroups, onSchemaChanged }) => {
       setBundles(result.items || [])
       setIndex(0)
     } catch (err) {
-      showError(`加载数据包队列失败：${err?.message || '请稍后再试'}`)
+      showError(`加载数据包队列失败：${errMsg(err)}`)
       setBundles([])
     } finally {
       setLoading(false)
@@ -119,7 +123,7 @@ const AnnotationWorkbench = ({ tagGroups, onSchemaChanged }) => {
       .then((d) => {
         if (!cancelled) applyDetail(d)
       })
-      .catch((err) => showError(`加载数据包详情失败：${err?.message || '请稍后再试'}`))
+      .catch((err) => showError(`加载数据包详情失败：${errMsg(err)}`))
     return () => {
       cancelled = true
     }
@@ -157,7 +161,7 @@ const AnnotationWorkbench = ({ tagGroups, onSchemaChanged }) => {
       )
       return saved
     } catch (err) {
-      showError(`保存标注失败：${err?.message || '请稍后再试'}`)
+      showError(`保存标注失败：${errMsg(err)}`)
       return null
     } finally {
       setSaving(false)
@@ -213,7 +217,7 @@ const AnnotationWorkbench = ({ tagGroups, onSchemaChanged }) => {
       setJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)))
       showSuccess(`工作已提交：${updated.progress_done}/${updated.progress_total} 已标注`)
     } catch (err) {
-      showError(`提交失败：${err?.message || '请稍后再试'}`)
+      showError(`提交失败：${errMsg(err)}`)
     }
   }
 
@@ -242,14 +246,14 @@ const AnnotationWorkbench = ({ tagGroups, onSchemaChanged }) => {
         },
         group_ids: wizard.group_ids,
         bundle_window_sec: Number(wizard.window_sec) || 300,
-        mode: wizard.mode
+        mode: wizard.mode as 'bundle' | 'single'
       })
       showSuccess(`工作已创建，数据包 ${created.queue_size} 个`)
       setShowWizard(false)
       await loadJobs()
       setJobId(created.id)
     } catch (err) {
-      showError(`创建失败：${err?.message || '请稍后再试'}`)
+      showError(`创建失败：${errMsg(err)}`)
     } finally {
       setCreating(false)
     }
@@ -259,7 +263,8 @@ const AnnotationWorkbench = ({ tagGroups, onSchemaChanged }) => {
   const subject = detail?.subject || current?.subject || null
   const doneCount = bundles.filter((b) => b.status === 'done').length
 
-  const renderDataCard = (item, isSubject) => {
+  const renderDataCard = (item: RawDataBrief | null | undefined, isSubject: boolean) => {
+    if (!item) return null
     const isFile = isFileLike(item)
     return (
       <div className={`aw-card ${isSubject ? 'aw-card--subject' : ''}`}>
@@ -297,7 +302,7 @@ const AnnotationWorkbench = ({ tagGroups, onSchemaChanged }) => {
           <Select
             name="job"
             value={jobId}
-            onChange={(e) => setJobId(e.target.value)}
+            onChange={(e: { target: { value: SetStateAction<string> } }) => setJobId(e.target.value)}
             options={[
               { value: '', label: jobs.length ? '选择标注工作' : '暂无标注工作' },
               ...jobs.map((j) => ({
@@ -486,7 +491,7 @@ const AnnotationWorkbench = ({ tagGroups, onSchemaChanged }) => {
             <Select
               label="队列模式"
               value={wizard.mode}
-              onChange={(e) => setWizard((prev) => ({ ...prev, mode: e.target.value }))}
+              onChange={(e) => setWizard((prev) => ({ ...prev, mode: e.target.value as 'bundle' | 'single' }))}
               options={[
                 { value: 'bundle', label: '多模态打包（照片+共生数据）' },
                 { value: 'single', label: '单维度（每条数据一个包）' }
@@ -519,7 +524,7 @@ const AnnotationWorkbench = ({ tagGroups, onSchemaChanged }) => {
                 label="聚簇时间窗（秒）"
                 type="number"
                 value={wizard.window_sec}
-                onChange={(e) => setWizard((prev) => ({ ...prev, window_sec: e.target.value }))}
+                onChange={(e) => setWizard((prev) => ({ ...prev, window_sec: Number(e.target.value) || 300 }))}
               />
             </div>
           )}

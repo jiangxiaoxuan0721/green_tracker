@@ -46,7 +46,6 @@ const Annotation = () => {
               <AnnotationWorkbench
                 key={schemaVersion}
                 tagGroups={tagGroups}
-                onSchemaChanged={() => setSchemaVersion((v) => v + 1)}
               />
             )
           },

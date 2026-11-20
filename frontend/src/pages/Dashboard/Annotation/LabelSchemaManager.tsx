@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { Plus, Trash2, Palette } from 'lucide-react'
 import { Button, Input, Select, Modal } from '@/components/ui'
-import annotationService, { type AnnotationTagGroup } from '@/services/annotationService'
+import annotationService, { errMsg, type AnnotationTagGroup } from '@/services/annotationService'
 import useToast from '@/hooks/useToast'
 
 const GROUP_COLORS = ['#22c55e', '#3b82f6', '#f59e0b', '#ef4444', '#8b5cf6', '#06b6d4']
@@ -10,7 +10,7 @@ const GROUP_COLORS = ['#22c55e', '#3b82f6', '#f59e0b', '#ef4444', '#8b5cf6', '#0
  * 标签组管理：新建/编辑标签组（名称、主题色、适用子类型、单选/多选），
  * 组下新建/删除标签。被标注引用的标签删除时自动转为停用。
  */
-const LabelSchemaManager = ({ onGroupsChanged }) => {
+const LabelSchemaManager = ({ onGroupsChanged }: { onGroupsChanged?: () => void }) => {
   const { success: showSuccess, error: showError } = useToast()
   const [groups, setGroups] = useState<AnnotationTagGroup[]>([])
   const [loading, setLoading] = useState(false)
@@ -34,7 +34,7 @@ const LabelSchemaManager = ({ onGroupsChanged }) => {
       setGroups(await annotationService.getTagGroups())
       onGroupsChanged?.()
     } catch (err) {
-      showError(`加载标签组失败：${err?.message || '请稍后再试'}`)
+      showError(`加载标签组失败：${errMsg(err)}`)
     } finally {
       setLoading(false)
     }
@@ -64,7 +64,7 @@ const LabelSchemaManager = ({ onGroupsChanged }) => {
       setGroupForm({ name: '', color: GROUP_COLORS[0], selection_mode: 'single', scope_text: '' })
       loadGroups()
     } catch (err) {
-      showError(`创建失败：${err?.message || '请稍后再试'}`)
+      showError(`创建失败：${errMsg(err)}`)
     } finally {
       setSavingGroup(false)
     }
@@ -80,7 +80,7 @@ const LabelSchemaManager = ({ onGroupsChanged }) => {
       setTagDrafts((prev) => ({ ...prev, [groupId]: '' }))
       loadGroups()
     } catch (err) {
-      showError(`添加标签失败：${err?.message || '请稍后再试'}`)
+      showError(`添加标签失败：${errMsg(err)}`)
     }
   }
 
@@ -94,7 +94,7 @@ const LabelSchemaManager = ({ onGroupsChanged }) => {
       }
       loadGroups()
     } catch (err) {
-      showError(`删除失败：${err?.message || '请稍后再试'}`)
+      showError(`删除失败：${errMsg(err)}`)
     }
   }
 
@@ -105,7 +105,7 @@ const LabelSchemaManager = ({ onGroupsChanged }) => {
       showSuccess('标签组已删除')
       loadGroups()
     } catch (err) {
-      showError(`删除失败：${err?.message || '请稍后再试'}`)
+      showError(`删除失败：${errMsg(err)}`)
     }
   }
 
