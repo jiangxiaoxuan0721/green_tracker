@@ -1,6 +1,6 @@
-import { useState, useEffect, useRef } from 'react'
-import { Plus, Trash2, Palette, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react'
-import { Button, Input, Modal } from '@/components/ui'
+import { useState, useEffect, useRef, Fragment, type DragEvent } from 'react'
+import { Plus, Trash2, Palette, ChevronDown } from 'lucide-react'
+import { Button, Input, Modal, Badge } from '@/components/ui'
 import { DATA_SUBTYPE_GROUPS, DATA_SUBTYPE_LABELS } from '@/config/dataSubtypes'
 import annotationService, { errMsg, type AnnotationTagGroup } from '@/services/annotationService'
 import useToast from '@/hooks/useToast'
@@ -106,14 +106,14 @@ const LabelSchemaManager = ({ onGroupsChanged }: { onGroupsChanged?: () => void 
     }
   }
 
-  // 前后移动标签：展示顺序即时更新，并把 sort_order 物理写入数据库
-  const handleMoveTag = async (groupId: string, index: number, delta: -1 | 1) => {
-    const group = groups.find((g) => g.id === groupId)
-    if (!group) return
-    const target = index + delta
-    if (target < 0 || target >= group.tags.length) return
-    const reordered = [...group.tags]
-    ;[reordered[index], reordered[target]] = [reordered[target], reordered[index]]
+  // ============ 标签拖拽排序 ============
+  const dragTagId = useRef<string | null>(null)
+  const [draggingId, setDraggingId] = useState<string | null>(null)
+  // 拖拽悬停时计算的插入位置：{ 组ID, 插入下标（0..tags.length） }
+  const [dropTarget, setDropTarget] = useState<{ groupId: string; insertAt: number } | null>(null)
+
+  // 展示顺序即时更新，并把 sort_order 物理写入数据库；失败回滚
+  const commitOrder = async (groupId: string, reordered: AnnotationTagGroup['tags']) => {
     const snapshot = groups
     setGroups((prev) => prev.map((g) => (g.id === groupId ? { ...g, tags: reordered } : g)))
     try {
@@ -124,6 +124,45 @@ const LabelSchemaManager = ({ onGroupsChanged }: { onGroupsChanged?: () => void 
       setGroups(snapshot)
       showError(`排序失败：${errMsg(err)}`)
     }
+  }
+
+  const handleDragStart = (e: DragEvent<HTMLSpanElement>, tagId: string) => {
+    dragTagId.current = tagId
+    setDraggingId(tagId)
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData('text/plain', tagId)
+  }
+
+  const handleDragOver = (e: DragEvent<HTMLSpanElement>, groupId: string, index: number) => {
+    e.preventDefault()
+    e.dataTransfer.dropEffect = 'move'
+    // 鼠标位于 chip 左半边 → 插到它前面，右半边 → 插到它后面
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    const before = e.clientX < rect.left + rect.width / 2
+    setDropTarget({ groupId, insertAt: before ? index : index + 1 })
+  }
+
+  const handleDrop = (groupId: string) => {
+    const group = groups.find((g) => g.id === groupId)
+    const tagId = dragTagId.current
+    dragTagId.current = null
+    setDraggingId(null)
+    setDropTarget(null)
+    if (!group || !tagId || !dropTarget || dropTarget.groupId !== groupId) return
+    const from = group.tags.findIndex((t) => t.id === tagId)
+    // 原位（含紧邻自身两侧）不提交
+    if (from === dropTarget.insertAt || from + 1 === dropTarget.insertAt) return
+    const reordered = [...group.tags]
+    const [moved] = reordered.splice(from, 1)
+    const insertAt = from < dropTarget.insertAt ? dropTarget.insertAt - 1 : dropTarget.insertAt
+    reordered.splice(insertAt, 0, moved)
+    commitOrder(groupId, reordered)
+  }
+
+  const handleDragEnd = () => {
+    dragTagId.current = null
+    setDraggingId(null)
+    setDropTarget(null)
   }
 
   const handleDeleteTag = async (tagId: string) => {
@@ -193,42 +232,49 @@ const LabelSchemaManager = ({ onGroupsChanged }: { onGroupsChanged?: () => void 
               </div>
               <div className="label-schema-tags">
                 {group.tags.map((tag, index) => (
-                  <span
-                    key={tag.id}
-                    className={`label-schema-tag ${tag.enabled ? '' : 'label-schema-tag--disabled'}`}
-                    style={tag.color ? { borderColor: tag.color, color: tag.color } : undefined}
-                    title={`顺序 ${index + 1} / ${group.tags.length}`}
-                  >
-                    <button
-                      type="button"
-                      className="label-schema-tag-move"
-                      onClick={() => handleMoveTag(group.id, index, -1)}
-                      disabled={index === 0}
-                      aria-label={`前移 ${tag.label}`}
-                      title="前移"
+                  <Fragment key={tag.id}>
+                    {/* 拖拽插入位置指示线 */}
+                    {dropTarget?.groupId === group.id && dropTarget.insertAt === index && (
+                      <span className="label-schema-drop-line" />
+                    )}
+                    <span
+                      className={`label-schema-tag-wrap ${draggingId === tag.id ? 'label-schema-tag-wrap--dragging' : ''}`}
+                      title={`顺序 ${index + 1} / ${group.tags.length}，可拖拽调整`}
+                      draggable
+                      onDragStart={(e) => handleDragStart(e, tag.id)}
+                      onDragOver={(e) => handleDragOver(e, group.id, index)}
+                      onDrop={(e) => {
+                        e.preventDefault()
+                        handleDrop(group.id)
+                      }}
+                      onDragEnd={handleDragEnd}
                     >
-                      <ChevronLeft size={12} />
-                    </button>
-                    {tag.label}
-                    <button
-                      type="button"
-                      className="label-schema-tag-move"
-                      onClick={() => handleMoveTag(group.id, index, 1)}
-                      disabled={index === group.tags.length - 1}
-                      aria-label={`后移 ${tag.label}`}
-                      title="后移"
-                    >
-                      <ChevronRight size={12} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteTag(tag.id)}
-                      aria-label={`删除标签 ${tag.label}`}
-                    >
-                      ×
-                    </button>
-                  </span>
+                      <Badge
+                        size="small"
+                        className="label-schema-badge"
+                        variant="default"
+                      >
+                        <span
+                          className={`label-schema-badge-text ${tag.enabled ? '' : 'label-schema-tag--disabled'}`}
+                          style={tag.color ? { borderColor: tag.color, color: tag.color } : undefined}
+                        >
+                          {tag.label}
+                        </span>
+                        <button
+                          type="button"
+                          className="label-schema-tag-remove"
+                          onClick={() => handleDeleteTag(tag.id)}
+                          aria-label={`删除标签 ${tag.label}`}
+                        >
+                          ×
+                        </button>
+                      </Badge>
+                    </span>
+                  </Fragment>
                 ))}
+                {dropTarget?.groupId === group.id && dropTarget.insertAt === group.tags.length && (
+                  <span className="label-schema-drop-line" />
+                )}
                 <div className="label-schema-tag-add">
                   <input
                     value={tagDrafts[group.id] || ''}

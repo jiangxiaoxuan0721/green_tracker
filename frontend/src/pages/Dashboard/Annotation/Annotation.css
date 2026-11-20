@@ -108,16 +108,41 @@
   gap: var(--spacing-xs);
 }
 
-.label-schema-tag {
+/* 标签 Badge：外层负责拖拽，内层 Badge 负责展示 */
+.label-schema-tag-wrap {
+  display: inline-flex;
+  cursor: grab;
+  border-radius: 999px;
+}
+
+.label-schema-tag-wrap:active {
+  cursor: grabbing;
+}
+
+.label-schema-tag-wrap--dragging {
+  opacity: 0.35;
+}
+
+.label-schema-badge {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 8px;
-  border: 1px solid var(--border-primary);
-  border-radius: 999px;
-  font-size: 0.75rem;
-  color: var(--text-primary);
+  padding: 3px 9px;
   background: var(--bg-main);
+  border: 1px solid var(--border-primary);
+  color: var(--text-primary);
+  cursor: inherit;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.label-schema-tag-wrap:hover .label-schema-badge {
+  border-color: var(--primary-color);
+}
+
+.label-schema-badge-text {
+  display: inline-block;
+  border-bottom: 2px solid transparent;
+  font-weight: 500;
 }
 
 .label-schema-tag--disabled {
@@ -125,35 +150,32 @@
   text-decoration: line-through;
 }
 
-.label-schema-tag button {
+.label-schema-tag-remove {
   border: none;
   background: transparent;
   cursor: pointer;
-  color: inherit;
+  color: var(--text-secondary);
   font-size: 0.875rem;
   line-height: 1;
-  padding: 0;
+  padding: 0 0 0 2px;
   display: inline-flex;
   align-items: center;
+  border-radius: 999px;
 }
 
-/* 前移/后移：低对比度常驻，hover 高亮，禁用态淡化 */
-.label-schema-tag-move {
-  opacity: 0.45;
+.label-schema-tag-remove:hover {
+  color: var(--error-color);
 }
 
-.label-schema-tag:hover .label-schema-tag-move {
-  opacity: 0.85;
-}
-
-.label-schema-tag-move:hover:not(:disabled) {
-  opacity: 1;
-  color: var(--primary-color);
-}
-
-.label-schema-tag-move:disabled {
-  opacity: 0.15;
-  cursor: default;
+/* 拖拽插入位置指示线 */
+.label-schema-drop-line {
+  display: inline-block;
+  width: 3px;
+  height: 20px;
+  border-radius: 2px;
+  background: var(--primary-color);
+  margin: 0 3px;
+  flex-shrink: 0;
 }
 
 .label-schema-tag-add {
