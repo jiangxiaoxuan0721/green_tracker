@@ -1,14 +1,18 @@
 import { useState, useEffect } from 'react'
 import { Plus, Trash2, Palette } from 'lucide-react'
-import { Button, Input, Select, Modal } from '@/components/ui'
+import { Button, Input, Modal } from '@/components/ui'
 import annotationService, { errMsg, type AnnotationTagGroup } from '@/services/annotationService'
 import useToast from '@/hooks/useToast'
 
-const GROUP_COLORS = ['#22c55e', '#3b82f6', '#f59e0b', '#ef4444', '#8b5cf6', '#06b6d4']
+// 预设主题色：兼顾色盲友好与语义（健康/信息/警告/危险/品种区分）
+const GROUP_COLORS = [
+  '#22c55e', '#16a34a', '#3b82f6', '#06b6d4', '#f59e0b',
+  '#ef4444', '#ec4899', '#8b5cf6', '#6366f1', '#64748b'
+]
 
 /**
- * 标签组管理：新建/编辑标签组（名称、主题色、适用子类型、单选/多选），
- * 组下新建/删除标签。被标注引用的标签删除时自动转为停用。
+ * 标签组管理：新建/编辑标签组（名称、主题色、适用子类型），
+ * 组下新建/删除标签。组内标签互相排斥（单选），被引用的标签删除时自动转为停用。
  */
 const LabelSchemaManager = ({ onGroupsChanged }: { onGroupsChanged?: () => void }) => {
   const { success: showSuccess, error: showError } = useToast()
@@ -20,7 +24,6 @@ const LabelSchemaManager = ({ onGroupsChanged }: { onGroupsChanged?: () => void 
   const [groupForm, setGroupForm] = useState({
     name: '',
     color: GROUP_COLORS[0],
-    selection_mode: 'single',
     scope_text: ''
   })
   const [savingGroup, setSavingGroup] = useState(false)
@@ -56,12 +59,11 @@ const LabelSchemaManager = ({ onGroupsChanged }: { onGroupsChanged?: () => void 
       await annotationService.createTagGroup({
         name: groupForm.name.trim(),
         color: groupForm.color,
-        selection_mode: groupForm.selection_mode,
         scope_subtypes: scope
       })
       showSuccess('标签组已创建')
       setShowGroupModal(false)
-      setGroupForm({ name: '', color: GROUP_COLORS[0], selection_mode: 'single', scope_text: '' })
+      setGroupForm({ name: '', color: GROUP_COLORS[0], scope_text: '' })
       loadGroups()
     } catch (err) {
       showError(`创建失败：${errMsg(err)}`)
@@ -120,7 +122,7 @@ const LabelSchemaManager = ({ onGroupsChanged }: { onGroupsChanged?: () => void 
           新建标签组
         </Button>
         <span className="label-schema-hint">
-          例如：温度标签组（过高/高/中/低/过低，单选）、叶绿素荧光组（特征明显/一般/不明显，多选）
+          例如：温度标签组（过高/高/中/低/过低）、叶绿素荧光组（特征明显/一般/不明显）——组内标签互相排斥
         </span>
       </div>
 
@@ -138,8 +140,7 @@ const LabelSchemaManager = ({ onGroupsChanged }: { onGroupsChanged?: () => void 
                 <span className="label-schema-dot" style={{ background: group.color || '#22c55e' }} />
                 <h4>{group.name}</h4>
                 <span className="label-schema-meta">
-                  {group.selection_mode === 'single' ? '单选' : '多选'}
-                  {group.scope_subtypes.length > 0 && ` · 适用: ${group.scope_subtypes.join(', ')}`}
+                  {group.scope_subtypes.length > 0 && `适用: ${group.scope_subtypes.join(', ')}`}
                 </span>
                 <button
                   className="label-schema-remove"
@@ -206,22 +207,13 @@ const LabelSchemaManager = ({ onGroupsChanged }: { onGroupsChanged?: () => void 
           <Input
             label="组名称"
             value={groupForm.name}
-            onChange={(e) => setGroupForm((prev) => ({ ...prev, name: e.target.value }))}
+            onChange={(e: { target: { value: any } }) => setGroupForm((prev) => ({ ...prev, name: e.target.value }))}
             placeholder="如：温度标签组"
-          />
-          <Select
-            label="选择模式"
-            value={groupForm.selection_mode}
-            onChange={(e) => setGroupForm((prev) => ({ ...prev, selection_mode: e.target.value }))}
-            options={[
-              { value: 'single', label: '单选（互斥，如过高/高/中/低/过低）' },
-              { value: 'multi', label: '多选（如特征明显/特征一般/特征不明显）' }
-            ]}
           />
           <Input
             label="适用的数据子类型（可选，逗号分隔）"
             value={groupForm.scope_text}
-            onChange={(e) => setGroupForm((prev) => ({ ...prev, scope_text: e.target.value }))}
+            onChange={(e: { target: { value: any } }) => setGroupForm((prev) => ({ ...prev, scope_text: e.target.value }))}
             placeholder="如：temperature, temperature_soil；留空表示全部"
           />
           <div className="label-schema-form-colors">
@@ -239,6 +231,19 @@ const LabelSchemaManager = ({ onGroupsChanged }: { onGroupsChanged?: () => void 
                   {groupForm.color === color && <Palette size={12} color="#fff" />}
                 </button>
               ))}
+              {/* 自定义取色板：当前颜色不在预设中时高亮 */}
+              <label
+                className={`label-schema-color-picker ${!GROUP_COLORS.includes(groupForm.color) ? 'label-schema-color--active' : ''}`}
+                title="自定义颜色"
+                style={{ background: GROUP_COLORS.includes(groupForm.color) ? undefined : groupForm.color }}
+              >
+                <Palette size={12} color={GROUP_COLORS.includes(groupForm.color) ? 'currentColor' : '#fff'} />
+                <input
+                  type="color"
+                  value={groupForm.color}
+                  onChange={(e) => setGroupForm((prev) => ({ ...prev, color: e.target.value }))}
+                />
+              </label>
             </div>
           </div>
         </div>

@@ -190,15 +190,11 @@ const AnnotationWorkbench = ({ tagGroups }: {
     return () => window.removeEventListener('keydown', handler)
   }, [goTo, index])
 
+  // 标签组内互相排斥：点击已选标签取消，点击其他标签整组替换
   const toggleTag = (group: AnnotationTagGroup, tagId: string) => {
     setSelections((prev) => {
       const current = prev[group.id] || []
-      let next
-      if (group.selection_mode === 'single') {
-        next = current.includes(tagId) ? [] : [tagId]
-      } else {
-        next = current.includes(tagId) ? current.filter((t) => t !== tagId) : [...current, tagId]
-      }
+      const next = current.includes(tagId) ? [] : [tagId]
       return { ...prev, [group.id]: next }
     })
     dirtyRef.current = true
@@ -345,8 +341,27 @@ const AnnotationWorkbench = ({ tagGroups }: {
         </div>
       </aside>
 
-      {/* 中栏：切换条 + 多模态预览 */}
+      {/* 中栏：多模态预览 + 底部切换条 */}
       <section className="aw-center">
+        <div className="aw-preview">
+          {!current ? (
+            <div className="aw-preview-empty">
+              {job ? '队列中没有数据包' : '请先选择或新建标注工作'}
+            </div>
+          ) : (
+            <>
+              {subject && renderDataCard(subject, true)}
+              {detail?.co_data?.length ? (
+                detail.co_data.map((item) => (
+                  <div key={item.id}>{renderDataCard(item, false)}</div>
+                ))
+              ) : (
+                <div className="aw-preview-note">单维度数据：无共生数据</div>
+              )}
+            </>
+          )}
+        </div>
+
         <div className="aw-toolbar">
           <Button
             variant="ghost"
@@ -377,25 +392,6 @@ const AnnotationWorkbench = ({ tagGroups }: {
             下一个 <ChevronRight size={14} />
           </Button>
         </div>
-
-        <div className="aw-preview">
-          {!current ? (
-            <div className="aw-preview-empty">
-              {job ? '队列中没有数据包' : '请先选择或新建标注工作'}
-            </div>
-          ) : (
-            <>
-              {subject && renderDataCard(subject, true)}
-              {detail?.co_data?.length ? (
-                detail.co_data.map((item) => (
-                  <div key={item.id}>{renderDataCard(item, false)}</div>
-                ))
-              ) : (
-                <div className="aw-preview-note">单维度数据：无共生数据</div>
-              )}
-            </>
-          )}
-        </div>
         <div className="aw-keyboard-hint">快捷键：↑ / ↓ 或 J / K 切换数据包，切换前自动暂存</div>
       </section>
 
@@ -411,9 +407,6 @@ const AnnotationWorkbench = ({ tagGroups }: {
               <div className="aw-tag-group-title">
                 <span className="label-schema-dot" style={{ background: group.color || '#22c55e' }} />
                 {group.name}
-                <span className="aw-tag-group-mode">
-                  {group.selection_mode === 'single' ? '单选' : '多选'}
-                </span>
               </div>
               <div className="aw-tag-chips">
                 {group.tags
@@ -472,14 +465,14 @@ const AnnotationWorkbench = ({ tagGroups }: {
           <Input
             label="工作名称"
             value={wizard.name}
-            onChange={(e) => setWizard((prev) => ({ ...prev, name: e.target.value }))}
+            onChange={(e: { target: { value: any } }) => setWizard((prev) => ({ ...prev, name: e.target.value }))}
             placeholder="如：叶片枯萎-雨天 标注"
           />
           <div className="aw-wizard-row">
             <Select
               label="采集任务"
               value={wizard.session_id}
-              onChange={(e) => setWizard((prev) => ({ ...prev, session_id: e.target.value }))}
+              onChange={(e: { target: { value: any } }) => setWizard((prev) => ({ ...prev, session_id: e.target.value }))}
               options={[
                 { value: '', label: '全部任务' },
                 ...sessions.map((s) => ({
@@ -491,7 +484,7 @@ const AnnotationWorkbench = ({ tagGroups }: {
             <Select
               label="队列模式"
               value={wizard.mode}
-              onChange={(e) => setWizard((prev) => ({ ...prev, mode: e.target.value as 'bundle' | 'single' }))}
+              onChange={(e: { target: { value: string } }) => setWizard((prev) => ({ ...prev, mode: e.target.value as 'bundle' | 'single' }))}
               options={[
                 { value: 'bundle', label: '多模态打包（照片+共生数据）' },
                 { value: 'single', label: '单维度（每条数据一个包）' }
@@ -503,13 +496,13 @@ const AnnotationWorkbench = ({ tagGroups }: {
               label="开始时间"
               type="datetime-local"
               value={wizard.start_time}
-              onChange={(e) => setWizard((prev) => ({ ...prev, start_time: e.target.value }))}
+              onChange={(e: { target: { value: any } }) => setWizard((prev) => ({ ...prev, start_time: e.target.value }))}
             />
             <Input
               label="结束时间"
               type="datetime-local"
               value={wizard.end_time}
-              onChange={(e) => setWizard((prev) => ({ ...prev, end_time: e.target.value }))}
+              onChange={(e: { target: { value: any } }) => setWizard((prev) => ({ ...prev, end_time: e.target.value }))}
             />
           </div>
           {wizard.mode === 'bundle' && (
@@ -517,14 +510,14 @@ const AnnotationWorkbench = ({ tagGroups }: {
               <Input
                 label="锚点子类型（逗号分隔，留空=文件类数据）"
                 value={wizard.subject_text}
-                onChange={(e) => setWizard((prev) => ({ ...prev, subject_text: e.target.value }))}
+                onChange={(e: { target: { value: any } }) => setWizard((prev) => ({ ...prev, subject_text: e.target.value }))}
                 placeholder="如：rgb；窗口内的其他数据将作为共生数据"
               />
               <Input
                 label="聚簇时间窗（秒）"
                 type="number"
                 value={wizard.window_sec}
-                onChange={(e) => setWizard((prev) => ({ ...prev, window_sec: Number(e.target.value) || 300 }))}
+                onChange={(e: { target: { value: any } }) => setWizard((prev) => ({ ...prev, window_sec: Number(e.target.value) || 300 }))}
               />
             </div>
           )}
@@ -549,7 +542,7 @@ const AnnotationWorkbench = ({ tagGroups }: {
                     />
                     {g.name}
                     <span className="aw-wizard-group-meta">
-                      {g.tags.length} 个标签 · {g.selection_mode === 'single' ? '单选' : '多选'}
+                      {g.tags.length} 个标签
                     </span>
                   </label>
                 ))

@@ -7,24 +7,17 @@
   overflow: hidden;
 }
 
-.dashboard-annotation .tabs-container {
-  flex: 1;
+/* PageHeader 右侧的两个主切换按钮 */
+.annotation-view-switch {
   display: flex;
-  flex-direction: column;
-  overflow: hidden;
+  gap: var(--spacing-sm);
 }
 
-.dashboard-annotation .tabs-content,
-.dashboard-annotation .tab-panel {
-  height: 100%;
-}
-
-.dashboard-annotation .tab-panel {
-  display: none;
-}
-
-.dashboard-annotation .tab-panel-active {
-  display: block;
+/* 子页面占满剩余空间 */
+.dashboard-annotation > .aw,
+.dashboard-annotation > .label-schema {
+  flex: 1;
+  min-height: 0;
 }
 
 /* ============ 标签组管理 ============ */
@@ -209,12 +202,37 @@
   border-color: var(--text-primary);
 }
 
+/* 自定义取色板：隐藏原生 input，色块即入口 */
+.label-schema-color-picker {
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  border: 2px dashed var(--border-primary);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  position: relative;
+  overflow: hidden;
+}
+
+.label-schema-color-picker:hover {
+  border-color: var(--primary-color);
+}
+
+.label-schema-color-picker input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
 /* ============ 标注工作台（三栏） ============ */
 .aw {
   display: grid;
   grid-template-columns: 240px 1fr 280px;
   gap: var(--spacing-sm);
-  height: calc(100% - 90px);
   min-height: 420px;
 }
 
@@ -368,6 +386,11 @@
   grid-column: span 1;
 }
 
+/* 底部切换条压在预览区下面 */
+.aw-center .aw-toolbar {
+  flex-shrink: 0;
+}
+
 .aw-card-title {
   font-size: 0.75rem;
   color: var(--text-secondary);
@@ -449,11 +472,6 @@
   font-size: 0.8125rem;
   color: var(--text-primary);
   margin-bottom: var(--spacing-xs);
-}
-
-.aw-tag-group-mode {
-  font-size: 0.6875rem;
-  color: var(--text-secondary);
 }
 
 .aw-tag-chips {
