@@ -175,6 +175,109 @@
   gap: var(--spacing-md);
 }
 
+/* 子类型多选下拉 */
+.label-schema-multiselect {
+  position: relative;
+}
+
+.label-schema-multiselect > label {
+  font-size: 0.8125rem;
+  color: var(--text-secondary);
+  display: block;
+  margin-bottom: var(--spacing-xs);
+}
+
+.label-schema-multiselect-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-sm);
+  padding: 8px 12px;
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-sm);
+  background: var(--bg-main);
+  color: var(--text-primary);
+  font-size: 0.8125rem;
+  cursor: pointer;
+  text-align: left;
+}
+
+.label-schema-multiselect-trigger:hover {
+  border-color: var(--primary-color);
+}
+
+.label-schema-multiselect-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.label-schema-multiselect-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 20;
+  max-height: 260px;
+  overflow-y: auto;
+  background: var(--bg-component);
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-md, 0 4px 16px rgba(0, 0, 0, 0.12));
+  padding: var(--spacing-xs);
+}
+
+.label-schema-multiselect-group + .label-schema-multiselect-group {
+  margin-top: var(--spacing-xs);
+  border-top: 1px solid var(--border-primary);
+  padding-top: var(--spacing-xs);
+}
+
+.label-schema-multiselect-group-label {
+  font-size: 0.6875rem;
+  color: var(--text-secondary);
+  padding: 2px 8px 4px;
+}
+
+.label-schema-multiselect-option {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  font-size: 0.8125rem;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.label-schema-multiselect-option:hover {
+  background: var(--bg-main);
+}
+
+.label-schema-multiselect-option input {
+  accent-color: var(--primary-color);
+}
+
+.label-schema-multiselect-footer {
+  border-top: 1px solid var(--border-primary);
+  margin-top: var(--spacing-xs);
+  padding: var(--spacing-xs) 8px 2px;
+}
+
+.label-schema-multiselect-clear {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+  cursor: pointer;
+  padding: 0;
+}
+
+.label-schema-multiselect-clear:hover {
+  color: var(--primary-color);
+}
+
 .label-schema-form-colors label {
   font-size: 0.8125rem;
   color: var(--text-secondary);

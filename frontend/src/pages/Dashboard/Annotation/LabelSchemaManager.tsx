@@ -1,6 +1,7 @@
-import { useState, useEffect } from 'react'
-import { Plus, Trash2, Palette } from 'lucide-react'
+import { useState, useEffect, useRef } from 'react'
+import { Plus, Trash2, Palette, ChevronDown } from 'lucide-react'
 import { Button, Input, Modal } from '@/components/ui'
+import { DATA_SUBTYPE_GROUPS, DATA_SUBTYPE_LABELS } from '@/config/dataSubtypes'
 import annotationService, { errMsg, type AnnotationTagGroup } from '@/services/annotationService'
 import useToast from '@/hooks/useToast'
 
@@ -24,9 +25,33 @@ const LabelSchemaManager = ({ onGroupsChanged }: { onGroupsChanged?: () => void 
   const [groupForm, setGroupForm] = useState({
     name: '',
     color: GROUP_COLORS[0],
-    scope_text: ''
+    scope_subtypes: [] as string[]
   })
   const [savingGroup, setSavingGroup] = useState(false)
+
+  // 子类型多选下拉
+  const [scopeOpen, setScopeOpen] = useState(false)
+  const scopeRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!scopeOpen) return
+    const onDocClick = (e: MouseEvent) => {
+      if (scopeRef.current && !scopeRef.current.contains(e.target as Node)) {
+        setScopeOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', onDocClick)
+    return () => document.removeEventListener('mousedown', onDocClick)
+  }, [scopeOpen])
+
+  const toggleScopeSubtype = (value: string) => {
+    setGroupForm((prev) => ({
+      ...prev,
+      scope_subtypes: prev.scope_subtypes.includes(value)
+        ? prev.scope_subtypes.filter((v) => v !== value)
+        : [...prev.scope_subtypes, value]
+    }))
+  }
 
   // 组内新建标签
   const [tagDrafts, setTagDrafts] = useState<Record<string, string>>({})
@@ -52,18 +77,14 @@ const LabelSchemaManager = ({ onGroupsChanged }: { onGroupsChanged?: () => void 
     if (!groupForm.name.trim()) return
     setSavingGroup(true)
     try {
-      const scope = groupForm.scope_text
-        .split(/[,，\s]+/)
-        .map((s) => s.trim())
-        .filter(Boolean)
       await annotationService.createTagGroup({
         name: groupForm.name.trim(),
         color: groupForm.color,
-        scope_subtypes: scope
+        scope_subtypes: groupForm.scope_subtypes
       })
       showSuccess('标签组已创建')
       setShowGroupModal(false)
-      setGroupForm({ name: '', color: GROUP_COLORS[0], scope_text: '' })
+      setGroupForm({ name: '', color: GROUP_COLORS[0], scope_subtypes: [] })
       loadGroups()
     } catch (err) {
       showError(`创建失败：${errMsg(err)}`)
@@ -140,7 +161,8 @@ const LabelSchemaManager = ({ onGroupsChanged }: { onGroupsChanged?: () => void 
                 <span className="label-schema-dot" style={{ background: group.color || '#22c55e' }} />
                 <h4>{group.name}</h4>
                 <span className="label-schema-meta">
-                  {group.scope_subtypes.length > 0 && `适用: ${group.scope_subtypes.join(', ')}`}
+                  {group.scope_subtypes.length > 0 &&
+                    `适用: ${group.scope_subtypes.map((v) => DATA_SUBTYPE_LABELS[v] || v).join('、')}`}
                 </span>
                 <button
                   className="label-schema-remove"
@@ -210,12 +232,49 @@ const LabelSchemaManager = ({ onGroupsChanged }: { onGroupsChanged?: () => void 
             onChange={(e: { target: { value: any } }) => setGroupForm((prev) => ({ ...prev, name: e.target.value }))}
             placeholder="如：温度标签组"
           />
-          <Input
-            label="适用的数据子类型（可选，逗号分隔）"
-            value={groupForm.scope_text}
-            onChange={(e: { target: { value: any } }) => setGroupForm((prev) => ({ ...prev, scope_text: e.target.value }))}
-            placeholder="如：temperature, temperature_soil；留空表示全部"
-          />
+          <div className="label-schema-multiselect" ref={scopeRef}>
+            <label>适用的数据子类型（可多选，留空表示全部）</label>
+            <button
+              type="button"
+              className="label-schema-multiselect-trigger"
+              onClick={() => setScopeOpen((v) => !v)}
+            >
+              <span className="label-schema-multiselect-value">
+                {groupForm.scope_subtypes.length === 0
+                  ? '全部子类型（不限）'
+                  : groupForm.scope_subtypes.map((v) => DATA_SUBTYPE_LABELS[v] || v).join('、')}
+              </span>
+              <ChevronDown size={14} />
+            </button>
+            {scopeOpen && (
+              <div className="label-schema-multiselect-menu">
+                {DATA_SUBTYPE_GROUPS.map((group) => (
+                  <div key={group.type} className="label-schema-multiselect-group">
+                    <div className="label-schema-multiselect-group-label">{group.label}</div>
+                    {group.subtypes.map((opt) => (
+                      <label key={opt.value} className="label-schema-multiselect-option">
+                        <input
+                          type="checkbox"
+                          checked={groupForm.scope_subtypes.includes(opt.value)}
+                          onChange={() => toggleScopeSubtype(opt.value)}
+                        />
+                        {opt.label}
+                      </label>
+                    ))}
+                  </div>
+                ))}
+                <div className="label-schema-multiselect-footer">
+                  <button
+                    type="button"
+                    className="label-schema-multiselect-clear"
+                    onClick={() => setGroupForm((prev) => ({ ...prev, scope_subtypes: [] }))}
+                  >
+                    清空（不限子类型）
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
           <div className="label-schema-form-colors">
             <label>主题色</label>
             <div className="label-schema-color-row">
