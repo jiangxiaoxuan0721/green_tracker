@@ -133,6 +133,12 @@ const annotationService = {
   async updateTag(tagId: string, payload: Record<string, unknown>) {
     return unwrap(await api.put(`/api/annotation/tags/${tagId}`, payload));
   },
+  /** 按给定顺序物理重排组内标签（写 sort_order） */
+  async reorderTags(groupId: string, tagIds: string[]): Promise<AnnotationTag[]> {
+    return unwrap(await api.put(`/api/annotation/tag-groups/${groupId}/tags/order`, {
+      tag_ids: tagIds
+    })) as AnnotationTag[];
+  },
   async deleteTag(tagId: string) {
     return unwrap(await api.delete(`/api/annotation/tags/${tagId}`)) as {
       ok: boolean;

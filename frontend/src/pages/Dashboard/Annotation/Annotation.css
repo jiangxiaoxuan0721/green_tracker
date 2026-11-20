@@ -133,6 +133,27 @@
   font-size: 0.875rem;
   line-height: 1;
   padding: 0;
+  display: inline-flex;
+  align-items: center;
+}
+
+/* 前移/后移：低对比度常驻，hover 高亮，禁用态淡化 */
+.label-schema-tag-move {
+  opacity: 0.45;
+}
+
+.label-schema-tag:hover .label-schema-tag-move {
+  opacity: 0.85;
+}
+
+.label-schema-tag-move:hover:not(:disabled) {
+  opacity: 1;
+  color: var(--primary-color);
+}
+
+.label-schema-tag-move:disabled {
+  opacity: 0.15;
+  cursor: default;
 }
 
 .label-schema-tag-add {

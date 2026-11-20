@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
-import { Plus, Trash2, Palette, ChevronDown } from 'lucide-react'
+import { Plus, Trash2, Palette, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react'
 import { Button, Input, Modal } from '@/components/ui'
 import { DATA_SUBTYPE_GROUPS, DATA_SUBTYPE_LABELS } from '@/config/dataSubtypes'
 import annotationService, { errMsg, type AnnotationTagGroup } from '@/services/annotationService'
@@ -97,13 +97,32 @@ const LabelSchemaManager = ({ onGroupsChanged }: { onGroupsChanged?: () => void 
     const label = (tagDrafts[groupId] || '').trim()
     if (!label) return
     try {
-      const group = groups.find((g) => g.id === groupId)
-      const nextOrder = group ? group.tags.length : 0
-      await annotationService.createTag({ group_id: groupId, label, sort_order: nextOrder })
+      // 不传 sort_order：后端自动追加到组尾（步长 10）
+      await annotationService.createTag({ group_id: groupId, label })
       setTagDrafts((prev) => ({ ...prev, [groupId]: '' }))
       loadGroups()
     } catch (err) {
       showError(`添加标签失败：${errMsg(err)}`)
+    }
+  }
+
+  // 前后移动标签：展示顺序即时更新，并把 sort_order 物理写入数据库
+  const handleMoveTag = async (groupId: string, index: number, delta: -1 | 1) => {
+    const group = groups.find((g) => g.id === groupId)
+    if (!group) return
+    const target = index + delta
+    if (target < 0 || target >= group.tags.length) return
+    const reordered = [...group.tags]
+    ;[reordered[index], reordered[target]] = [reordered[target], reordered[index]]
+    const snapshot = groups
+    setGroups((prev) => prev.map((g) => (g.id === groupId ? { ...g, tags: reordered } : g)))
+    try {
+      await annotationService.reorderTags(groupId, reordered.map((t) => t.id))
+      // 通知父级刷新，工作台右栏也按新顺序展示
+      onGroupsChanged?.()
+    } catch (err) {
+      setGroups(snapshot)
+      showError(`排序失败：${errMsg(err)}`)
     }
   }
 
@@ -173,14 +192,39 @@ const LabelSchemaManager = ({ onGroupsChanged }: { onGroupsChanged?: () => void 
                 </button>
               </div>
               <div className="label-schema-tags">
-                {group.tags.map((tag) => (
+                {group.tags.map((tag, index) => (
                   <span
                     key={tag.id}
                     className={`label-schema-tag ${tag.enabled ? '' : 'label-schema-tag--disabled'}`}
                     style={tag.color ? { borderColor: tag.color, color: tag.color } : undefined}
+                    title={`顺序 ${index + 1} / ${group.tags.length}`}
                   >
+                    <button
+                      type="button"
+                      className="label-schema-tag-move"
+                      onClick={() => handleMoveTag(group.id, index, -1)}
+                      disabled={index === 0}
+                      aria-label={`前移 ${tag.label}`}
+                      title="前移"
+                    >
+                      <ChevronLeft size={12} />
+                    </button>
                     {tag.label}
-                    <button onClick={() => handleDeleteTag(tag.id)} aria-label={`删除标签 ${tag.label}`}>
+                    <button
+                      type="button"
+                      className="label-schema-tag-move"
+                      onClick={() => handleMoveTag(group.id, index, 1)}
+                      disabled={index === group.tags.length - 1}
+                      aria-label={`后移 ${tag.label}`}
+                      title="后移"
+                    >
+                      <ChevronRight size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteTag(tag.id)}
+                      aria-label={`删除标签 ${tag.label}`}
+                    >
                       ×
                     </button>
                   </span>

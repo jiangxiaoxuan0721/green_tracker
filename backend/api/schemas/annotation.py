@@ -40,6 +40,11 @@ class TagUpdate(BaseModel):
     enabled: Optional[bool] = None
 
 
+class TagsReorder(BaseModel):
+    """按给定顺序重排某个标签组下的全部标签（物理写入 sort_order）"""
+    tag_ids: List[str] = Field(..., description="该组全部标签ID，按期望的展示顺序排列")
+
+
 # ============ 标注工作 ============
 
 class JobCreate(BaseModel):

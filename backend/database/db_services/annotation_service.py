@@ -122,7 +122,10 @@ def list_tag_groups(db: Session, include_disabled: bool = False) -> List[Dict[st
     if not include_disabled:
         query = query.filter(AnnotationTagGroup.enabled == True)  # noqa: E712
     groups = query.all()
-    tags = db.query(AnnotationTag).order_by(AnnotationTag.sort_order).all()
+    # 相同 sort_order 时以创建时间兜底，保证展示顺序稳定可复现
+    tags = db.query(AnnotationTag).order_by(
+        AnnotationTag.sort_order, AnnotationTag.created_at
+    ).all()
     tags_by_group: Dict[str, List[Dict[str, Any]]] = {}
     for t in tags:
         tags_by_group.setdefault(t.group_id, []).append(serialize_tag(t))
@@ -172,17 +175,44 @@ def delete_tag_group(db: Session, group_id: str) -> bool:
 
 
 def create_tag(db: Session, payload) -> Dict[str, Any]:
+    # 未显式指定顺序时自动追加到组尾（步长 10 便于后续插入），
+    # 避免全部标签 sort_order=0 导致展示顺序不稳定
+    requested = payload.sort_order or 0
+    if requested <= 0:
+        current_max = db.query(func.max(AnnotationTag.sort_order)).filter(
+            AnnotationTag.group_id == payload.group_id
+        ).scalar() or 0
+        requested = current_max + 10
     tag = AnnotationTag(
         group_id=payload.group_id,
         label=payload.label.strip(),
         color=payload.color,
         hotkey=payload.hotkey,
-        sort_order=payload.sort_order,
+        sort_order=requested,
     )
     db.add(tag)
     db.commit()
     db.refresh(tag)
     return serialize_tag(tag)
+
+
+def reorder_tags(db: Session, group_id: str, tag_ids: List[str]) -> Optional[List[Dict[str, Any]]]:
+    """按给定顺序物理更新组内标签的 sort_order。
+
+    tag_ids 必须恰好是该组下全部标签（含停用标签），防止漏项导致排序错乱。
+    步长 10 留出后续插入空间。
+    """
+    if not db.query(AnnotationTagGroup).filter(AnnotationTagGroup.id == group_id).first():
+        return None
+    tags = db.query(AnnotationTag).filter(AnnotationTag.group_id == group_id).all()
+    existing_ids = {t.id for t in tags}
+    if len(tag_ids) != len(existing_ids) or set(tag_ids) != existing_ids or len(set(tag_ids)) != len(tag_ids):
+        raise ValueError("tag_ids 必须包含该标签组下全部标签且不重复")
+    by_id = {t.id: t for t in tags}
+    for idx, tag_id in enumerate(tag_ids):
+        by_id[tag_id].sort_order = (idx + 1) * 10
+    db.commit()
+    return [serialize_tag(by_id[tid]) for tid in tag_ids]
 
 
 def update_tag(db: Session, tag_id: str, payload) -> Optional[Dict[str, Any]]:

@@ -13,7 +13,7 @@ from database.user_db_manager import get_user_db
 from database.db_models.meta_model import User
 from api.routes.auth import get_current_user
 from api.schemas.annotation import (
-    TagGroupCreate, TagGroupUpdate, TagCreate, TagUpdate,
+    TagGroupCreate, TagGroupUpdate, TagCreate, TagUpdate, TagsReorder,
     JobCreate, JobStatusUpdate, BundleAnnotationsUpdate, AiPreprocessCreate
 )
 from database.db_services import annotation_service
@@ -76,6 +76,25 @@ async def delete_tag_group_endpoint(
         if not ok:
             raise HTTPException(status_code=404, detail="标签组不存在")
         return {"code": 200, "message": "success", "data": {"deleted": True}}
+    finally:
+        db.close()
+
+
+@router.put("/tag-groups/{group_id}/tags/order", summary="重排组内标签（持久化 sort_order）")
+async def reorder_tags_endpoint(
+    group_id: str,
+    payload: TagsReorder,
+    current_user: User = Depends(get_current_user)
+):
+    db = get_user_db(str(current_user.userid))
+    try:
+        try:
+            tags = annotation_service.reorder_tags(db, group_id, payload.tag_ids)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        if tags is None:
+            raise HTTPException(status_code=404, detail="标签组不存在")
+        return {"code": 200, "message": "success", "data": tags}
     finally:
         db.close()
 
