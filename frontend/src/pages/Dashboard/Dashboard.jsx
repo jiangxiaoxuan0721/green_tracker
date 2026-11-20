@@ -4,7 +4,7 @@ import { Link, useLocation } from 'react-router-dom'
 import { useAuth } from '@/hooks/auth/useAuth'
 import { 
   LayoutDashboard, Grid3X3, Radio, ListTodo, Database, BarChart3, 
-  Cpu, Settings, FileText, LogOut, KeyRound 
+  Cpu, Settings, FileText, LogOut, KeyRound, Tags 
 } from 'lucide-react'
 import { motion } from 'framer-motion'
 import { DeployTasksFab } from '@/components/deploy/DeployTasksFab'
@@ -51,6 +51,7 @@ const Dashboard = () => {
     { id: 'sessions', label: '任务管理', path: '/dashboard/sessions', icon: ListTodo },
     { id: 'data-view', label: '数据管理', path: '/dashboard/data-view', icon: Database },
     { id: 'data-analyze', label: '数据分析', path: '/dashboard/data-analyze', icon: BarChart3 },
+    { id: 'annotation', label: '数据标注', path: '/dashboard/annotation', icon: Tags },
     { id: 'algorithm-square', label: '算法广场', path: '/dashboard/algorithm-square', icon: Cpu },
     { id: 'api-keys', label: '密钥管理', path: '/dashboard/api-keys', icon: KeyRound },
     { id: 'system', label: '系统设置', path: '/dashboard/system', icon: Settings },

@@ -283,7 +283,9 @@ class DatabaseInitializer:
             from database.db_models.user_models import (
                 Field, Device, CollectionSession,
                 RawData, RawDataTag, CropObject, SystemLog,
-                DeviceCommand, DeviceKeyBinding, DataProcessing
+                DeviceCommand, DeviceKeyBinding, DataProcessing,
+                AnnotationTagGroup, AnnotationTag, AnnotationJob,
+                AnnotationBundle, Annotation, AiPreprocessTask
             )
             from sqlalchemy import inspect
 
@@ -303,7 +305,14 @@ class DatabaseInitializer:
                 (DeviceCommand, 'device_commands'),
                 (DeviceKeyBinding, 'device_key_bindings'),
                 # RawData.processing 关联该表，缺表会让「删除采集任务」的级联加载直接失败
-                (DataProcessing, 'data_processing')
+                (DataProcessing, 'data_processing'),
+                # 数据标注模块（标签组/标签/工作/数据包/标注/AI预处理任务）
+                (AnnotationTagGroup, 'annotation_tag_groups'),
+                (AnnotationTag, 'annotation_tags'),
+                (AnnotationJob, 'annotation_jobs'),
+                (AnnotationBundle, 'annotation_bundles'),
+                (Annotation, 'annotations'),
+                (AiPreprocessTask, 'ai_preprocess_tasks')
             ]:
                 if table_name not in existing_tables:
                     try:
@@ -408,6 +417,24 @@ class DatabaseInitializer:
                             from database.db_models.user_models import DataProcessing
                             DataProcessing.__table__.create(bind=engine, checkfirst=True)
                             logger.info(f"[{db_name}] data_processing table created")
+
+                        # 迁移：为已有用户数据库创建数据标注模块的表
+                        from database.db_models.user_models import (
+                            AnnotationTagGroup, AnnotationTag, AnnotationJob,
+                            AnnotationBundle, Annotation, AiPreprocessTask
+                        )
+                        for table_class, table_name in [
+                            (AnnotationTagGroup, 'annotation_tag_groups'),
+                            (AnnotationTag, 'annotation_tags'),
+                            (AnnotationJob, 'annotation_jobs'),
+                            (AnnotationBundle, 'annotation_bundles'),
+                            (Annotation, 'annotations'),
+                            (AiPreprocessTask, 'ai_preprocess_tasks')
+                        ]:
+                            if table_name not in existing_tables:
+                                logger.info(f"[{db_name}] Creating {table_name} table...")
+                                table_class.__table__.create(bind=engine, checkfirst=True)
+                                logger.info(f"[{db_name}] {table_name} table created")
                     except ProgrammingError as pe:
                         logger.warning(f"[{db_name}] Migration skipped (DB may not exist): {pe}")
                     finally:

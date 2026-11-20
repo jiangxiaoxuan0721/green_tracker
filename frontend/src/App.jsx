@@ -2,7 +2,7 @@ import { Routes, Route, useLocation } from 'react-router-dom'
 import { DeployTasksFab } from '@/components/deploy/DeployTasksFab'
 import { useEffect } from 'react'
 import { AuthProvider } from './hooks/auth/useAuth'
-import { Home, About, Contact, Login, Register, ForgotPassword, Dashboard, Feedback, NotFound, Overview, Fields, Devices, Sessions, DataView, DataAnalyze, System, Logs, AlgorithmSquare, AlgorithmUse, KeyManagement, RemoteControl } from './pages'
+import { Home, About, Contact, Login, Register, ForgotPassword, Dashboard, Feedback, NotFound, Overview, Fields, Devices, Sessions, DataView, DataAnalyze, Annotation, System, Logs, AlgorithmSquare, AlgorithmUse, KeyManagement, RemoteControl } from './pages'
 import { ToastContainer } from './components/ui'
 import './App.css'
 
@@ -47,6 +47,7 @@ function AppContent() {
             <Route path="sessions" element={<Sessions />} />
             <Route path="data-view" element={<DataView />} />
             <Route path="data-analyze" element={<DataAnalyze />} />
+            <Route path="annotation" element={<Annotation />} />
             <Route path="system" element={<System />} />
             <Route path="logs" element={<Logs />} />
             <Route path="algorithm-square" element={<AlgorithmSquare />} />

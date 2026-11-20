@@ -13,6 +13,7 @@ from .api_key import router as api_key_router
 from .algorithm import router as algorithm_router
 from .log import router as log_router
 from .device_command import router as device_command_router
+from .annotation import router as annotation_router
 
 __all__ = [
     "auth_router",
@@ -26,4 +27,5 @@ __all__ = [
     "algorithm_router",
     "log_router",
     "device_command_router",
+    "annotation_router",
 ]

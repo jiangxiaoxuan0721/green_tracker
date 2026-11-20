@@ -18,6 +18,7 @@ export {
   Sessions,
   DataView,
   DataAnalyze,
+  Annotation,
   System,
   Logs,
   AlgorithmSquare,
