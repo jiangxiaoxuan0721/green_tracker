@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, Fragment, type DragEvent } from 'react'
-import { Plus, Trash2, Palette, ChevronDown } from 'lucide-react'
+import { Plus, Trash2, Palette, ChevronDown, Pencil } from 'lucide-react'
 import { Button, Input, Modal, Badge } from '@/components/ui'
 import { DATA_SUBTYPE_GROUPS, DATA_SUBTYPE_LABELS } from '@/config/dataSubtypes'
 import annotationService, { errMsg, type AnnotationTagGroup } from '@/services/annotationService'
@@ -20,14 +20,31 @@ const LabelSchemaManager = ({ onGroupsChanged }: { onGroupsChanged?: () => void 
   const [groups, setGroups] = useState<AnnotationTagGroup[]>([])
   const [loading, setLoading] = useState(false)
 
-  // 新建组表单
+  // 新建/编辑组表单（editingGroupId 为 null 表示新建）
   const [showGroupModal, setShowGroupModal] = useState(false)
+  const [editingGroupId, setEditingGroupId] = useState<string | null>(null)
   const [groupForm, setGroupForm] = useState({
     name: '',
     color: GROUP_COLORS[0],
     scope_subtypes: [] as string[]
   })
   const [savingGroup, setSavingGroup] = useState(false)
+
+  const openCreateGroup = () => {
+    setEditingGroupId(null)
+    setGroupForm({ name: '', color: GROUP_COLORS[0], scope_subtypes: [] })
+    setShowGroupModal(true)
+  }
+
+  const openEditGroup = (group: AnnotationTagGroup) => {
+    setEditingGroupId(group.id)
+    setGroupForm({
+      name: group.name,
+      color: group.color || GROUP_COLORS[0],
+      scope_subtypes: [...group.scope_subtypes]
+    })
+    setShowGroupModal(true)
+  }
 
   // 子类型多选下拉
   const [scopeOpen, setScopeOpen] = useState(false)
@@ -73,21 +90,28 @@ const LabelSchemaManager = ({ onGroupsChanged }: { onGroupsChanged?: () => void 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const handleCreateGroup = async () => {
+  const handleSaveGroup = async () => {
     if (!groupForm.name.trim()) return
     setSavingGroup(true)
     try {
-      await annotationService.createTagGroup({
+      const payload = {
         name: groupForm.name.trim(),
         color: groupForm.color,
         scope_subtypes: groupForm.scope_subtypes
-      })
-      showSuccess('标签组已创建')
+      }
+      if (editingGroupId) {
+        await annotationService.updateTagGroup(editingGroupId, payload)
+        showSuccess('标签组已更新')
+      } else {
+        await annotationService.createTagGroup(payload)
+        showSuccess('标签组已创建')
+      }
       setShowGroupModal(false)
+      setEditingGroupId(null)
       setGroupForm({ name: '', color: GROUP_COLORS[0], scope_subtypes: [] })
       loadGroups()
     } catch (err) {
-      showError(`创建失败：${errMsg(err)}`)
+      showError(`保存失败：${errMsg(err)}`)
     } finally {
       setSavingGroup(false)
     }
@@ -196,7 +220,7 @@ const LabelSchemaManager = ({ onGroupsChanged }: { onGroupsChanged?: () => void 
         <Button
           variant="primary"
           icon={Plus}
-          onClick={() => setShowGroupModal(true)}
+          onClick={openCreateGroup}
         >
           新建标签组
         </Button>
@@ -224,8 +248,16 @@ const LabelSchemaManager = ({ onGroupsChanged }: { onGroupsChanged?: () => void 
                 </span>
                 <button
                   className="label-schema-remove"
+                  onClick={() => openEditGroup(group)}
+                  aria-label={`编辑标签组 ${group.name}`}
+                  title="编辑（名称/主题色/生效范围）"
+                >
+                  <Pencil size={14} />
+                </button>
+                <button
+                  className="label-schema-remove"
                   onClick={() => handleDeleteGroup(group.id, group.name)}
-                  aria-label="删除标签组"
+                  aria-label={`删除标签组 ${group.name}`}
                 >
                   <Trash2 size={14} />
                 </button>
@@ -303,18 +335,18 @@ const LabelSchemaManager = ({ onGroupsChanged }: { onGroupsChanged?: () => void 
       <Modal
         isOpen={showGroupModal}
         onClose={() => setShowGroupModal(false)}
-        title="新建标签组"
+        title={editingGroupId ? '编辑标签组' : '新建标签组'}
         size="small"
         footer={
           <>
             <Button variant="ghost" onClick={() => setShowGroupModal(false)}>取消</Button>
             <Button
               variant="primary"
-              onClick={handleCreateGroup}
+              onClick={handleSaveGroup}
               loading={savingGroup}
               disabled={!groupForm.name.trim()}
             >
-              创建
+              {editingGroupId ? '保存' : '创建'}
             </Button>
           </>
         }
