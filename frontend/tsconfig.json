@@ -26,6 +26,9 @@
     /* Path aliases */
     "baseUrl": ".",
     "paths": {
+      /* UI 组件桶是 JS 实现（index.js），显式指向 index.d.ts 类型声明，
+         避免部分 TS Server 版本目录解析时跳过 .d.ts 落到 index.js 报 TS7016 */
+      "@/components/ui": ["./src/components/ui/index.d.ts"],
       "@/*": ["./src/*"],
       "@/components/*": ["./src/components/*"],
       "@/hooks/*": ["./src/hooks/*"],
