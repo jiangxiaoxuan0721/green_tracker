@@ -4,6 +4,7 @@ import { PanelResizer } from '@/components/ui'
 import FieldSidePanel from '@/components/fields/FieldSidePanel'
 import FieldMapCanvas from '@/components/fields/FieldMapCanvas'
 import FieldMapErrorBoundary from '@/components/fields/FieldMapErrorBoundary'
+import MapSearchBox from '@/components/fields/MapSearchBox'
 import { useFieldCatalog } from '@/hooks/fields/useFieldCatalog'
 import { useFieldGeometry } from '@/hooks/fields/useFieldGeometry'
 import { useFieldDraw } from '@/hooks/fields/useFieldDraw'
@@ -620,6 +621,12 @@ const Fields = () => {
     [catalog.light]
   )
 
+  /** 地址搜索命中：定位到目标点（MapSearchBox 已把坐标转成 WGS84，R18） */
+  const handleLocate = useCallback(
+    (target) => canvasRef.current?.locateTo([target.lng, target.lat]),
+    []
+  )
+
   return (
     <div className="fields-page">
       <FieldToolbar
@@ -644,6 +651,7 @@ const Fields = () => {
               onClusterClick={handleClusterClick}
             />
           </FieldMapErrorBoundary>
+          <MapSearchBox onLocate={handleLocate} />
         </div>
 
         {!collapsed && (

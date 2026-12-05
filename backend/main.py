@@ -144,6 +144,7 @@ from api import (
     algorithm_router,
     log_router,
     device_command_router,
+    annotation_router,
     mqtt_router,
 )
 
@@ -179,6 +180,9 @@ app.include_router(log_router, prefix="/api") # /api/logs
 
 # 注册设备控制路由
 app.include_router(device_command_router, prefix="/api") # /api/device-commands
+
+# 注册数据标注路由
+app.include_router(annotation_router, prefix="/api") # /api/annotation
 
 # 注册MQTT管理路由
 app.include_router(mqtt_router, prefix="/api") # /api/mqtt/*

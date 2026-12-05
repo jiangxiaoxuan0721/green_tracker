@@ -3,7 +3,7 @@
 这些模型用于每个用户的独立数据库中
 """
 
-from sqlalchemy import Column, String, Boolean, Integer, Float, DateTime, Text, ForeignKey, Index, JSON, ARRAY
+from sqlalchemy import Column, String, Boolean, Integer, Float, DateTime, Text, ForeignKey, Index, JSON, ARRAY, UniqueConstraint
 from sqlalchemy.orm import declarative_base, relationship
 from geoalchemy2 import Geometry
 from datetime import datetime
@@ -398,3 +398,175 @@ class DeviceKeyBinding(UserBase):
 
     def __repr__(self):
         return f"<DeviceKeyBinding(device={self.device_id}, api_key={self.api_key_id})>"
+
+
+# ============ 数据标注模块（多模态数据包 + 标签组 + 标注工作） ============
+
+class AnnotationTagGroup(UserBase):
+    """
+    标签组 - 标注模式层。一组语义相关的标签（如温度组：过高/高/中/低/过低）。
+    scope_subtypes 为空表示适用于所有数据子类型；否则仅在对应子类型的数据上启用。
+    """
+    __tablename__ = "annotation_tag_groups"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()), comment="标签组ID")
+    name = Column(Text, nullable=False, comment="标签组名称，如：温度标签组")
+    color = Column(Text, nullable=True, default='#22c55e', comment="标签组主题色")
+    scope_subtypes = Column(JSON, nullable=True, comment="适用的数据子类型列表，空=全部")
+    selection_mode = Column(String(20), nullable=False, default='single',
+                            comment="组内选择模式：single（互斥）/multi（可多选）")
+    enabled = Column(Boolean, nullable=False, default=True, index=True, comment="是否启用")
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow, comment="创建时间")
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow,
+                        onupdate=datetime.utcnow, comment="更新时间")
+
+    __table_args__ = (
+        {'comment': '标注标签组表'}
+    )
+
+    def __repr__(self):
+        return f"<AnnotationTagGroup(id={self.id}, name={self.name})>"
+
+
+class AnnotationTag(UserBase):
+    """
+    标签 - 隶属某个标签组的具体取值（过高/高/中/低/过低）。
+    被引用后不允许物理删除，只能停用（enabled=False）。
+    """
+    __tablename__ = "annotation_tags"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()), comment="标签ID")
+    group_id = Column(String(36), ForeignKey('annotation_tag_groups.id', ondelete='CASCADE'),
+                      nullable=False, index=True, comment="所属标签组")
+    label = Column(Text, nullable=False, comment="标签值，如：过高")
+    color = Column(Text, nullable=True, comment="标签颜色，覆盖组色")
+    hotkey = Column(String(4), nullable=True, comment="标注台快捷键（1-9）")
+    sort_order = Column(Integer, nullable=False, default=0, comment="排序序号")
+    enabled = Column(Boolean, nullable=False, default=True, index=True, comment="是否启用")
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow, comment="创建时间")
+
+    __table_args__ = (
+        Index('idx_annotation_tags_group', 'group_id'),
+        {'comment': '标注标签表'}
+    )
+
+    def __repr__(self):
+        return f"<AnnotationTag(id={self.id}, label={self.label})>"
+
+
+class AnnotationJob(UserBase):
+    """
+    标注工作 - 一次数据筛选 + 启用标签组 + 数据包队列。
+    filter_config 保存数据源筛选条件（任务/时间段/子类型），复用 raw-data list 的时间参数语义。
+    mode: bundle=以锚点数据聚簇成多模态数据包；single=每条数据自成数据包（单维度）。
+    """
+    __tablename__ = "annotation_jobs"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()), comment="工作ID")
+    name = Column(Text, nullable=False, comment="工作名称")
+    filter_config = Column(JSON, nullable=False, comment="数据源筛选条件")
+    group_ids = Column(JSON, nullable=False, default=list, comment="启用的标签组ID列表")
+    bundle_window_sec = Column(Integer, nullable=False, default=300,
+                               comment="多模态聚簇时间窗（秒），仅 mode=bundle 时有效")
+    mode = Column(String(20), nullable=False, default='bundle', comment="队列模式：bundle/single")
+    status = Column(String(20), nullable=False, default='active', index=True,
+                    comment="工作状态：active/completed/archived")
+    progress_total = Column(Integer, nullable=False, default=0, comment="数据包总数")
+    progress_done = Column(Integer, nullable=False, default=0, comment="已完成标注的数据包数")
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow, comment="创建时间")
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow,
+                        onupdate=datetime.utcnow, comment="更新时间")
+
+    __table_args__ = (
+        {'comment': '标注工作表'}
+    )
+
+    def __repr__(self):
+        return f"<AnnotationJob(id={self.id}, name={self.name}, status={self.status})>"
+
+
+class AnnotationBundle(UserBase):
+    """
+    多模态数据包 - 标注的最小单位。主题数据（如照片）+ 共生数据（同任务、时间窗内的
+    环境数值/曲线/元数据）；单维度数据即 co_data_ids 为空的数据包。
+    """
+    __tablename__ = "annotation_bundles"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()), comment="数据包ID")
+    job_id = Column(String(36), ForeignKey('annotation_jobs.id', ondelete='CASCADE'),
+                    nullable=False, index=True, comment="所属标注工作")
+    subject_raw_data_id = Column(String(36), ForeignKey('raw_data.id', ondelete='SET NULL'),
+                                 nullable=True, comment="主题数据ID（锚点）")
+    session_id = Column(Text, nullable=True, index=True, comment="采集任务ID（冗余）")
+    capture_time = Column(DateTime, nullable=True, index=True, comment="主题数据采集时间")
+    co_data_ids = Column(JSON, nullable=False, default=list, comment="共生数据ID列表")
+    extra_meta = Column(JSON, nullable=True, comment="聚簇快照/人工调整记录")
+    status = Column(String(20), nullable=False, default='pending', index=True,
+                    comment="标注状态：pending/done")
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow, comment="创建时间")
+
+    __table_args__ = (
+        Index('idx_annotation_bundles_job_status', 'job_id', 'status'),
+        {'comment': '标注数据包表（多模态数据的最小标注单位）'}
+    )
+
+    def __repr__(self):
+        return f"<AnnotationBundle(id={self.id}, job={self.job_id}, status={self.status})>"
+
+
+class Annotation(UserBase):
+    """
+    标注记录 - 对某个数据包打上的 (标签组, 标签) 组合。
+    source: manual=人工 / ai=AI预处理建议 / reviewed=人工复核确认过的AI建议。
+    同一数据包同一标签组下标签唯一（多选组也只存一行/标签）。
+    """
+    __tablename__ = "annotations"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()), comment="标注ID")
+    bundle_id = Column(String(36), ForeignKey('annotation_bundles.id', ondelete='CASCADE'),
+                       nullable=False, index=True, comment="数据包ID")
+    group_id = Column(String(36), ForeignKey('annotation_tag_groups.id', ondelete='CASCADE'),
+                      nullable=False, index=True, comment="标签组ID")
+    tag_id = Column(String(36), ForeignKey('annotation_tags.id', ondelete='CASCADE'),
+                    nullable=False, index=True, comment="标签ID")
+    source = Column(String(20), nullable=False, default='manual',
+                    comment="来源：manual/ai/reviewed")
+    confidence = Column(Float, nullable=True, comment="AI 置信度（0-1），人工标注为空")
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow, comment="创建时间")
+
+    __table_args__ = (
+        UniqueConstraint('bundle_id', 'group_id', 'tag_id', name='uniq_annotation_bundle_group_tag'),
+        Index('idx_annotations_bundle_group', 'bundle_id', 'group_id'),
+        {'comment': '标注记录表'}
+    )
+
+    def __repr__(self):
+        return f"<Annotation(bundle={self.bundle_id}, group={self.group_id}, tag={self.tag_id})>"
+
+
+class AiPreprocessTask(UserBase):
+    """
+    AI 预处理任务 - 保存用户/模板生成的预处理脚本与执行结果。
+    AI 只产出建议标注（annotations.source='ai'），人工采纳后转 reviewed。
+    """
+    __tablename__ = "ai_preprocess_tasks"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()), comment="任务ID")
+    job_id = Column(String(36), ForeignKey('annotation_jobs.id', ondelete='CASCADE'),
+                    nullable=False, index=True, comment="所属标注工作")
+    script = Column(Text, nullable=False, comment="预处理脚本（Python 源码）")
+    dry_run = Column(Boolean, nullable=False, default=True, comment="是否试运行（不落库）")
+    status = Column(String(20), nullable=False, default='pending', index=True,
+                    comment="任务状态：pending/running/completed/failed")
+    stats = Column(JSON, nullable=True, comment="执行统计：影响数据包数/建议标签分布等")
+    error = Column(Text, nullable=True, comment="失败原因")
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow, comment="创建时间")
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow,
+                        onupdate=datetime.utcnow, comment="更新时间")
+
+    __table_args__ = (
+        {'comment': 'AI 预处理任务表'}
+    )
+
+    def __repr__(self):
+        return f"<AiPreprocessTask(id={self.id}, job={self.job_id}, status={self.status})>"

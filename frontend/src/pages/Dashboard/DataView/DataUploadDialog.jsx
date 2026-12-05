@@ -171,7 +171,10 @@ const DataUploadDialog = ({ isOpen, onClose, onUploaded }) => {
         session_id: selectedSession.id,
         data_type: dataType,
         data_subtype: selectedSubtype,
-        data_value: formData.value
+        data_value: formData.value,
+        data_unit: subtypeConfigItem?.unit || undefined,
+        // 数值型数据统一以「值」作为数据格式，与列表展示保持一致
+        data_format: '值'
       })
       handleUploaded()
     } catch (error) {

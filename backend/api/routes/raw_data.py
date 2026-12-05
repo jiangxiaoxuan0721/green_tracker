@@ -289,7 +289,9 @@ async def get_raw_data_list(
     page_size: int = Query(20, ge=1, le=100, description="每页数量"),
     session_id: Optional[str] = Query(None, description="会话ID过滤"),
     data_type: Optional[str] = Query(None, description="数据类型过滤"),
-    data_subtype: Optional[str] = Query(None, description="数据子类型过滤")
+    data_subtype: Optional[str] = Query(None, description="数据子类型过滤"),
+    start_time: Optional[str] = Query(None, description="采集开始时间（ISO格式，本地时间无时区）"),
+    end_time: Optional[str] = Query(None, description="采集结束时间（ISO格式，本地时间无时区）")
 ):
     """
     获取原始数据列表
@@ -297,12 +299,25 @@ async def get_raw_data_list(
     认证：JWT（Web）或 X-API-Key（需 data_read 权限）
 
     前端列表显示，返回以下字段：
-    - 数据ID
     - 任务名称
-    - 数据类型 (data_type)
+    - 采集时间 / 数据类型 (data_type)
     - 数据值 (data_value) - 图像显示缩略图，数值显示单位
-    - 操作按钮 - 删除和详情
+    - 数据格式 / 质量评分
     """
+    # 与 /statistics 保持同样的时间解析方式：naive datetime 与库内 capture_time 一致
+    parsed_start_time = None
+    parsed_end_time = None
+    if start_time:
+        try:
+            parsed_start_time = datetime.fromisoformat(start_time)
+        except ValueError:
+            pass
+    if end_time:
+        try:
+            parsed_end_time = datetime.fromisoformat(end_time)
+        except ValueError:
+            pass
+
     # 连接到用户数据库
     db = principal.open_user_db()
     try:
@@ -312,7 +327,9 @@ async def get_raw_data_list(
             page_size=page_size,
             session_id=session_id,
             data_type=data_type,
-            data_subtype=data_subtype
+            data_subtype=data_subtype,
+            start_time=parsed_start_time,
+            end_time=parsed_end_time
         )
     finally:
         db.close()
@@ -389,7 +406,9 @@ async def export_raw_data(
     format: str = Query('csv', description="导出格式: csv/json/zip"),
     session_id: Optional[str] = Query(None, description="会话ID过滤"),
     data_type: Optional[str] = Query(None, description="数据类型过滤"),
-    data_subtype: Optional[str] = Query(None, description="数据子类型过滤")
+    data_subtype: Optional[str] = Query(None, description="数据子类型过滤"),
+    start_time: Optional[str] = Query(None, description="采集开始时间（ISO格式）"),
+    end_time: Optional[str] = Query(None, description="采集结束时间（ISO格式）")
 ):
     """
     导出原始数据
@@ -430,6 +449,16 @@ async def export_raw_data(
             query = query.filter(RawData.data_type == data_type)
         if data_subtype:
             query = query.filter(RawData.data_subtype == data_subtype)
+        if start_time:
+            try:
+                query = query.filter(RawData.capture_time >= datetime.fromisoformat(start_time))
+            except ValueError:
+                pass
+        if end_time:
+            try:
+                query = query.filter(RawData.capture_time <= datetime.fromisoformat(end_time))
+            except ValueError:
+                pass
 
         # 按时间倒序
         query = query.order_by(desc(RawData.capture_time))
