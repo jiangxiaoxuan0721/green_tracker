@@ -17,8 +17,11 @@ from pathlib import Path
 logger = logging.getLogger("MQTT.MosquittoManager")
 
 # passwd 文件路径（宿主机绝对路径）
-_project_root = Path(__file__).parent.parent.parent
-_PASSWD_HOST_PATH = str(_project_root / "mqtt" / "mosquitto" / "config" / "passwd")
+# 注意：broker 容器实际挂载的是 <repo>/mqtt-broker/mosquitto/config（:ro），
+# 此路径必须与 mqtt-broker/docker-compose.mqtt.yml 的挂载源一致，
+# 否则设备用户写到了 broker 读不到的文件，设备将始终 Not authorised
+_PROJECT_ROOT = Path(__file__).parent.parent.parent
+_PASSWD_HOST_PATH = str(_PROJECT_ROOT / "mqtt-broker" / "mosquitto" / "config" / "passwd")
 _CONTAINER_NAME = "green-tracker-mqtt-broker"
 
 
