@@ -62,6 +62,19 @@ ALGO_ID = str(algo.id)
 print(f"测试算法: {ALGO_ID} (uuid={algo.uuid[:8]}…, 创建={'是' if algo_created else '复用现有'})")
 meta.close()
 
+# 幂等清理：删掉该算法上一次自测遗留的全部边缘包（DB 记录 + MinIO 对象）
+from storage.minio_client import MinioClient as _MC, minio_client as _mc
+from database.db_services import algorithm_edge_service as _aes
+_meta_c = SessionLocal()
+for _old in _aes.list_edge_packages(_meta_c, ALGO_ID):
+    try:
+        _mc.remove_object(_MC.ALGORITHMS_BUCKET, _old.object_key)
+    except Exception:
+        pass
+    _meta_c.delete(_old)
+_meta_c.commit()
+_meta_c.close()
+
 passed, failed = [], []
 
 
@@ -177,6 +190,108 @@ check("删除后 models[] 只剩 int8", len(r.json().get("models", [])) == 1)
 # ---------- 8. 回归：现有算法包下载 ----------
 r = requests.get(f"{BASE}/algorithms/{ALGO_ID}")
 check("算法详情回归 200", r.status_code == 200)
+
+# ---------- 8b. 多精度包：一个 zip 内 N 个变体，自动部署精度最高 ----------
+buf_multi = io.BytesIO()
+with zipfile.ZipFile(buf_multi, "w") as z:
+    z.writestr("edge-manifest.json", json.dumps({
+        "arch": "resnet50",
+        "classes": ["Tomato___healthy", "Tomato___Late_blight"],
+        "class_names_zh": {"Tomato___healthy": "健康"},
+        "input": {"width": 224, "height": 224, "layout": "NCHW", "dtype": "float32", "color": "RGB"},
+        "variants": [
+            {"precision": "fp32", "format": "onnx", "backend": "cpu", "top1": 0.9812, "params_m": 25.6},
+            {"precision": "int8", "format": "onnx", "backend": "cpu", "top1": 0.9640, "params_m": 6.4},
+            {"precision": "fp16", "format": "onnx", "backend": "cpu", "top1": 0.9801},
+        ],
+    }))
+    z.writestr("fp32/model.onnx", b"FP32-PAYLOAD-" + bytes(range(256)) * 32)
+    z.writestr("int8/model.onnx", b"INT8-PAYLOAD-" + bytes(range(256)) * 32)
+    z.writestr("int8/quant.json", b'{"scheme": "qdq"}')
+    z.writestr("fp16/model.onnx", b"FP16-PAYLOAD-" + bytes(range(256)) * 32)
+zip_multi = buf_multi.getvalue()
+
+r = requests.post(f"{BASE}/algorithms/{ALGO_ID}/edge/packages", headers=headers,
+                  files={"file": ("model_multi.zip", zip_multi, "application/zip")},
+                  data={})  # 多精度模式：无需表单字段
+check("多精度包上传 200", r.status_code == 200, r.text[:200] if r.status_code != 200 else "")
+multi = r.json() if r.status_code == 200 else {}
+check("多精度包 3 个变体入库", len(multi.get("variants", [])) == 3,
+      str([v.get("precision") for v in multi.get("variants", [])]))
+check("自动部署 fp32（精度最高）", (multi.get("deployed") or {}).get("precision") == "fp32",
+      str(multi.get("deployed")))
+
+# 每个变体独立下载且内容正确（zip 为 DEFLATED 压缩，需解压后校验 payload）
+for prec, payload in (("fp32", b"FP32-PAYLOAD"), ("int8", b"INT8-PAYLOAD"), ("fp16", b"FP16-PAYLOAD")):
+    r = requests.get(f"{BASE}/algorithms/{ALGO_ID}/edge/packages/resnet50/{prec}/download")
+    if r.status_code != 200:
+        check(f"变体 {prec} 下载内容正确", False, f"status={r.status_code}")
+        continue
+    vzip = zipfile.ZipFile(io.BytesIO(r.content))
+    names = set(vzip.namelist())
+    model_ok = any(n.endswith(".onnx") and payload in vzip.read(n) for n in names)
+    check(f"变体 {prec} 下载内容正确", model_ok, f"entries={sorted(names)}")
+    has_config = "config.json" in names
+    cfg = json.loads(vzip.read("config.json")) if has_config else {}
+    check(f"变体 {prec} config.json 元数据完整",
+          has_config and cfg.get("precision") == prec and cfg.get("arch") == "resnet50"
+          and isinstance(cfg.get("classes"), list) and isinstance(cfg.get("input"), dict))
+
+# manifest：3 条 + deployed_model 指向 fp32 + 各 model deployed 布尔
+r = requests.get(f"{BASE}/algorithms/{ALGO_ID}/edge/manifest")
+m = r.json()
+check("manifest 3 条模型", len(m.get("models", [])) == 3)
+check("manifest deployed_model = fp32", (m.get("deployed_model") or {}).get("precision") == "fp32")
+dep_flags = {x["precision"]: x["deployed"] for x in m.get("models", [])}
+check("各 model deployed 布尔正确", dep_flags.get("fp32") is True and dep_flags.get("int8") is False
+      and dep_flags.get("fp16") is False, str(dep_flags))
+
+# 手动切换部署 int8 → manifest 同步
+r = requests.put(f"{BASE}/algorithms/{ALGO_ID}/edge/deploy", headers=headers,
+                 json={"arch": "resnet50", "precision": "int8"})
+check("手动切换部署 int8 200", r.status_code == 200, r.text[:150] if r.status_code != 200 else "")
+r = requests.get(f"{BASE}/algorithms/{ALGO_ID}/edge/manifest")
+check("切换后 manifest deployed_model = int8",
+      (r.json().get("deployed_model") or {}).get("precision") == "int8")
+r = requests.put(f"{BASE}/algorithms/{ALGO_ID}/edge/deploy", headers=headers,
+                 json={"arch": "resnet50", "precision": "fp32"})
+check("切回 fp32 200", r.status_code == 200)
+
+# 多精度覆盖上传（去掉 fp16，只留 fp32+int8）→ fp16 被清理，部署保持 fp32
+buf_multi2 = io.BytesIO()
+with zipfile.ZipFile(buf_multi2, "w") as z:
+    z.writestr("edge-manifest.json", json.dumps({
+        "arch": "resnet50",
+        "classes": ["Tomato___healthy", "Tomato___Late_blight"],
+        "input": {"width": 224, "height": 224, "layout": "NCHW", "dtype": "float32", "color": "RGB"},
+        "variants": [
+            {"precision": "fp32", "format": "onnx", "backend": "cpu", "top1": 0.9815},
+            {"precision": "int8", "format": "onnx", "backend": "cpu", "top1": 0.9645},
+        ],
+    }))
+    z.writestr("fp32/model.onnx", b"FP32-PAYLOAD-V2")
+    z.writestr("int8/model.onnx", b"INT8-PAYLOAD-V2")
+r = requests.post(f"{BASE}/algorithms/{ALGO_ID}/edge/packages", headers=headers,
+                  files={"file": ("model_multi_v2.zip", buf_multi2.getvalue(), "application/zip")},
+                  data={})
+check("多精度覆盖上传 200", r.status_code == 200, r.text[:150] if r.status_code != 200 else "")
+r = requests.get(f"{BASE}/algorithms/{ALGO_ID}/edge/manifest")
+precisions = sorted(x["precision"] for x in r.json().get("models", []))
+check("覆盖后 fp16 变体被清理", precisions == ["fp32", "int8"], str(precisions))
+check("覆盖后部署仍为 fp32", (r.json().get("deployed_model") or {}).get("precision") == "fp32")
+r = requests.get(f"{BASE}/algorithms/{ALGO_ID}/edge/packages/resnet50/fp32/download")
+_vzip = zipfile.ZipFile(io.BytesIO(r.content)) if r.status_code == 200 else None
+check("覆盖后 fp32 内容为新版本",
+      _vzip is not None and any(b"FP32-PAYLOAD-V2" in _vzip.read(n) for n in _vzip.namelist()))
+
+# 多精度包非法清单 400
+buf_bad = io.BytesIO()
+with zipfile.ZipFile(buf_bad, "w") as z:
+    z.writestr("edge-manifest.json", json.dumps({"arch": "resnet50"}))  # 缺 variants
+    z.writestr("fp32/model.onnx", b"x")
+r = requests.post(f"{BASE}/algorithms/{ALGO_ID}/edge/packages", headers=headers,
+                  files={"file": ("bad.zip", buf_bad.getvalue(), "application/zip")}, data={})
+check("内嵌清单缺 variants 400", r.status_code == 400, r.status_code)
 
 # ---------- 9. 推理上报（找一条 raw_data；没有则跳过并说明） ----------
 from database.user_db_manager import db_manager

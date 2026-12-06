@@ -280,6 +280,7 @@ class AlgorithmEdgePackage(MetaBase):
     classes = Column(Text, nullable=False, comment="类别英文标识 JSON 数组字符串")
     class_names_zh = Column(Text, nullable=True, comment="中文类名映射 JSON 对象字符串")
     input = Column(Text, nullable=False, comment="预处理参数 JSON 对象字符串")
+    is_deployed = Column(Boolean, nullable=False, default=False, comment="云端当前部署标记（每算法至多一条为 true）")
     created_at = Column(DateTime(timezone=True), server_default=func.now(), comment="创建时间")
 
     __table_args__ = (

@@ -1,9 +1,9 @@
 # 边缘部署接口自测记录（任务书 A）
 
-- 日期：2026-12-06
+- 日期：2026-12-06（同日追加多精度包改造）
 - 环境：本机后端 `uvicorn main:app --reload --port 6130`，PostgreSQL 元数据库 `green_tracker_meta`，MinIO `algorithms` 桶
 - 脚本：`backend/scripts_edge_selftest.py`（幂等可重复，自动清理测试数据）
-- 结果：**33 项断言全部 PASS**（发现并修复 1 处 `await` 同步函数误用后）
+- 结果：**53 项断言全部 PASS**（初版 33 项；多精度改造后新增 20 项，两轮重跑均通过）
 
 ## 1. 边缘包上传（契约 C2）
 
@@ -100,4 +100,45 @@ $ python3 database/migrations/20261210_add_edge_packages.py
 ```
 
 幂等（`checkfirst=True`），可重复执行；仅动元数据库，不涉及用户库。
+
+## 11. 追加改造：单 zip 多精度 + 自动部署最高精度
+
+需求变更：用户上传**一个 zip 内含 N 个精度变体**，全部可下载，云端自动部署精度最高的那个。
+
+**包内结构约定**（成员 B 打包，zip 根目录放 `edge-manifest.json`）：
+
+```json
+{
+  "arch": "resnet50",
+  "classes": ["Tomato___healthy", "Tomato___Late_blight"],
+  "class_names_zh": {"Tomato___healthy": "健康"},
+  "input": {"width": 224, "height": 224, "layout": "NCHW", "dtype": "float32", "color": "RGB"},
+  "variants": [
+    {"precision": "fp32", "format": "onnx", "backend": "cpu", "prefix": "fp32/", "params_m": 25.6, "top1": 0.9812},
+    {"precision": "fp16", "format": "onnx", "backend": "cpu", "prefix": "fp16/"},
+    {"precision": "int8", "format": "onnx", "backend": "cpu", "prefix": "int8/", "top1": 0.9640}
+  ]
+}
+```
+
+**平台行为**：
+- 拆分：每个变体抽取为**自包含 zip**（该变体目录条目去前缀 + 根级 `config.json` 完整元数据），
+  独立存 MinIO `{uuid}/edge/{arch}/{precision}/model.zip` → **下载契约 C2 完全不变**，
+  每个精度仍有独立 download_url 与 sha256
+- 自动部署：精度排序 `fp32 > bf16 > fp16 > int8 > 其他`，上传完成后自动把最高者标记为
+  云端部署版本（表新增 `is_deployed` 列，迁移 `20261206_add_edge_deployed.py` 已执行）
+- 覆盖：同 arch 重新上传多精度包时，变体集合之外的旧变体自动清理（对象+记录）
+- 手动切换：`PUT /{id}/edge/deploy` `{arch, precision}`（JWT）可改部署版本
+- manifest：顶层新增 `deployed_model: {arch, precision, download_url}`（无部署时 null），
+  各 model 新增 `deployed: true/false`
+- 兼容：zip 无内嵌清单时回落原单精度表单模式；单精度上传同样自动部署
+
+**实测结果**（新增 20 项断言全 PASS）：
+- 3 变体包（fp32/fp16/int8）上传 → 3 条记录入库，各自下载解压内容正确、config.json 元数据完整
+- 自动部署 fp32；手动切 int8 后 manifest `deployed_model` 同步；切回 fp32
+- 覆盖上传去掉 fp16 → fp16 记录与对象被清理，部署保持 fp32，fp32 内容为新版本
+- 内嵌清单缺 `variants` → 400
+
+**给成员 C 的含义**：manifest 中 `deployed_model` 就是"云端部署的那个"——设备默认加载它；
+`load_model` 指令仍可临时加载任意其他已入库变体（A/B 对比实验用 int8/fp32 对照）。
 
