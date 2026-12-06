@@ -142,6 +142,7 @@ from api import (
     api_key_router,
     admin_database_router,
     algorithm_router,
+    algorithm_edge_router,
     log_router,
     device_command_router,
     annotation_router,
@@ -174,6 +175,9 @@ app.include_router(admin_database_router, prefix="/api") # /api/admin/database
 
 # 注册算法路由
 app.include_router(algorithm_router, prefix="/api") # /api/algorithms
+
+# 注册算法边缘包路由（与算法路由同级，挂同一 /api/algorithms 前缀）
+app.include_router(algorithm_edge_router, prefix="/api") # /api/algorithms/*/edge/*
 
 # 注册日志路由
 app.include_router(log_router, prefix="/api") # /api/logs
