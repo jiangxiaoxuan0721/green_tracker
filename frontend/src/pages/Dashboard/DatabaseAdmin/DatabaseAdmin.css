@@ -1,0 +1,57 @@
+/* 数据库管理页特有样式：表格副行、连接池折叠按钮、表单、版本与确认文案 */
+
+.db-admin-sub {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.db-admin-pool-toggle {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: var(--spacing-sm);
+}
+
+.db-admin-form {
+  display: grid;
+  gap: var(--spacing-md);
+}
+
+.db-admin-confirm {
+  margin: 0;
+  line-height: 1.7;
+  color: var(--text-medium);
+}
+
+.db-admin-confirm strong {
+  color: var(--text-primary);
+}
+
+.db-admin-versions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-md);
+}
+
+.db-admin-versions-user {
+  color: var(--text-muted);
+  font-size: 0.875rem;
+}
+
+.db-admin-version-form {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  align-items: end;
+  gap: var(--spacing-sm);
+  padding-top: var(--spacing-sm);
+  border-top: 1px solid var(--border-primary);
+}
+
+@media (max-width: 900px) {
+  .db-admin-version-form {
+    grid-template-columns: 1fr;
+  }
+}

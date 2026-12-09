@@ -38,7 +38,7 @@ const Login = () => {
     e.preventDefault()
     const result = await handleSubmit(e)
     if (result.success) {
-      navigate('/dashboard')
+      navigate(result.role === 'admin' ? '/dashboard/admin-overview' : '/dashboard')
     } else if (result.error) {
       showError(result.error)
     }
@@ -115,7 +115,7 @@ const Login = () => {
 
     const result = await loginByCode(codeForm.email, codeForm.code)
     if (result.success) {
-      navigate('/dashboard')
+      navigate(result.role === 'admin' ? '/dashboard/admin-overview' : '/dashboard')
     } else if (result.error) {
       showError(result.error)
     }

@@ -141,6 +141,7 @@ from api import (
     raw_data_router,
     api_key_router,
     admin_database_router,
+    admin_platform_router,
     algorithm_router,
     algorithm_edge_router,
     log_router,
@@ -172,6 +173,9 @@ app.include_router(api_key_router, prefix="/api") # /api/api-keys
 
 # 注册数据库管理路由（管理员专用）
 app.include_router(admin_database_router, prefix="/api") # /api/admin/database
+
+# 注册管理员平台路由（统计与用户权限）
+app.include_router(admin_platform_router, prefix="/api") # /api/admin/platform
 
 # 注册算法路由
 app.include_router(algorithm_router, prefix="/api") # /api/algorithms

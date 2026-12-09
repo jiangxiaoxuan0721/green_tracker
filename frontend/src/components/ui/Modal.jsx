@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { X } from 'lucide-react'
 import './Modal.css'
 
 const Modal = ({
@@ -40,7 +41,12 @@ const Modal = ({
 
   return (
     <div className="modal-overlay" onClick={handleOverlayClick}>
-      <div className={`modal-wrapper ${size}-modal ${className}`}>
+      <div
+        className={`modal-wrapper ${size}-modal ${className}`}
+        role="dialog"
+        aria-modal="true"
+        aria-label={typeof title === 'string' ? title : undefined}
+      >
         <div className="modal-header">
           <h3 className="modal-title">{title}</h3>
           <button
@@ -48,7 +54,7 @@ const Modal = ({
             onClick={onClose}
             aria-label="关闭"
           >
-            ×
+            <X size={18} />
           </button>
         </div>
         <div className="modal-body">

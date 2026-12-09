@@ -23,8 +23,7 @@
     /* vitest globals（vite.config.js 中 test.globals = true） */
     "types": ["vitest/globals"],
     
-    /* Path aliases */
-    "baseUrl": ".",
+    /* Path aliases（TypeScript 6+ 中 paths 直接相对本配置文件解析，无需 baseUrl） */
     "paths": {
       /* UI 组件桶是 JS 实现（index.js），显式指向 index.d.ts 类型声明，
          避免部分 TS Server 版本目录解析时跳过 .d.ts 落到 index.js 报 TS7016 */

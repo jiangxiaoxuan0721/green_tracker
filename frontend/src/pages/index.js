@@ -24,4 +24,9 @@ export {
   AlgorithmSquare,
   AlgorithmUse,
   KeyManagement,
+  DatabaseAdmin,
+  AdminOverview,
+  UserManagement,
+  UsageManagement,
+  AlgorithmManagement,
 } from './Dashboard'

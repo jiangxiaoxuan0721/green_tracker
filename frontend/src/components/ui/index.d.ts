@@ -33,6 +33,30 @@ type ModalProps = {
   children?: React.ReactNode
 }
 
+type DrawerProps = {
+  isOpen: boolean
+  onClose: () => void
+  title?: React.ReactNode
+  subtitle?: React.ReactNode
+  children?: React.ReactNode
+  footer?: React.ReactNode
+  width?: number
+}
+
+type DrawerFieldProps = {
+  label: string
+  value?: React.ReactNode
+  copyable?: boolean
+  emptyText?: string
+  onCopied?: () => void
+  onCopyError?: (error: unknown) => void
+}
+
+type DrawerSectionProps = {
+  title: string
+  children?: React.ReactNode
+}
+
 type TabsProps = {
   tabs: { id: string; label: string; content: React.ReactNode }[]
   activeTab: string
@@ -51,6 +75,9 @@ declare const Input: React.FC<InputProps>
 declare const Textarea: React.FC<React.TextareaHTMLAttributes<HTMLTextAreaElement> & { label?: string }>
 declare const Select: React.FC<SelectProps>
 declare const Modal: React.FC<ModalProps>
+declare const Drawer: React.FC<DrawerProps>
+declare const DrawerField: React.FC<DrawerFieldProps>
+declare const DrawerSection: React.FC<DrawerSectionProps>
 declare const Card: React.FC<React.HTMLAttributes<HTMLDivElement>>
 declare const Badge: React.FC<{ children?: React.ReactNode; [key: string]: unknown }>
 declare const Table: React.FC<Record<string, unknown>>
@@ -71,7 +98,7 @@ declare const PageHeader: React.FC<PageHeaderProps>
 declare const PanelResizer: React.FC<Record<string, unknown>>
 
 export {
-  Button, Input, Textarea, Select, Modal, Card, Badge, Table,
+  Button, Input, Textarea, Select, Modal, Drawer, DrawerField, DrawerSection, Card, Badge, Table,
   Checkbox, Toast, ToastContainer, Alert, Tabs, Form,
   ImageUpload, PageHeader, PanelResizer
 }

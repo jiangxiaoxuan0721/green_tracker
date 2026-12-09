@@ -13,6 +13,9 @@ from .user_service import (
     reset_password,
     save_verification_code,
     verify_and_clear_code,
+    cleanup_pending_user,
+    is_admin,
+    ensure_admin_user,
 )
 
 from .feedback_service import (
@@ -107,6 +110,9 @@ __all__ = [
     "reset_password",
     "save_verification_code",
     "verify_and_clear_code",
+    "cleanup_pending_user",
+    "is_admin",
+    "ensure_admin_user",
     "reset_password",
     "create_feedback",
     "get_feedback_by_id",

@@ -1,6 +1,6 @@
 import './StatusBadge.css'
 
-const StatusBadge = ({ status, className = '' }) => {
+const StatusBadge = ({ status, label, className = '' }) => {
   const getStatusConfig = (status) => {
     const config = {
       // 设备状态
@@ -23,21 +23,29 @@ const StatusBadge = ({ status, className = '' }) => {
       analyzing: { className: 'status-running', text: '分析中' },
       analyzed: { className: 'status-completed', text: '已分析' },
 
-      // 通用状态
+      // 管理端状态
+      admin: { className: 'status-info', text: '管理员' },
+      user: { className: 'status-neutral', text: '普通用户' },
       active: { className: 'status-completed', text: '活跃' },
-      inactive: { className: 'status-failed', text: '非活跃' },
+      suspended: { className: 'status-failed', text: '停用' },
+      building: { className: 'status-info', text: '构建中' },
+      error: { className: 'status-failed', text: '异常' },
+      archived: { className: 'status-neutral', text: '已归档' },
+
+      // 通用状态
+      inactive: { className: 'status-neutral', text: '非活跃' },
       deleted: { className: 'status-failed', text: '已删除' },
-      archived: { className: 'status-scheduled', text: '已归档' }
     }
 
-    return config[status?.toLowerCase()] || { className: 'status-scheduled', text: status || '未知' }
+    return config[String(status || '').toLowerCase()]
+      || { className: 'status-neutral', text: status || '未知' }
   }
 
   const config = getStatusConfig(status)
 
   return (
-    <span className={`status-badge ${config.className} ${className}`}>
-      {config.text}
+    <span className={`status-badge ${config.className} ${className}`.trim()}>
+      {label || config.text}
     </span>
   )
 }

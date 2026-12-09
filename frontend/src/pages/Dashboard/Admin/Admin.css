@@ -1,0 +1,203 @@
+/* 管理端统一页面骨架与交互规范 */
+.admin-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-md);
+  min-width: 0;
+}
+
+.admin-page > .page-header,
+.admin-page > .stats-bar,
+.admin-page > .card,
+.admin-page > .admin-toolbar {
+  margin-bottom: 0;
+}
+
+.admin-page .page-description {
+  max-width: 560px;
+}
+
+.admin-page .page-header-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.admin-page .stats-bar {
+  margin-bottom: 0;
+}
+
+.admin-page .card {
+  margin: 0;
+  border-color: var(--border-primary);
+  box-shadow: none;
+}
+
+.admin-page .card-header {
+  padding: 14px 16px;
+}
+
+.admin-page .card-title {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.admin-page .card-subtitle {
+  margin-top: 4px;
+}
+
+.admin-page .card-content {
+  padding: 16px;
+}
+
+.admin-page .card-content > .admin-toolbar {
+  margin-bottom: 12px;
+}
+
+.admin-page .card-content > .data-table {
+  gap: 0;
+}
+
+.admin-page .card .table-container {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+/* DataView.css 的全局 .data-table td { white-space: nowrap } 会让管理端长文本不换行、
+   把「状态/操作」列挤出可视区，这里在管理端作用域内恢复换行 */
+.admin-page .data-table td,
+.admin-page .table td {
+  white-space: normal;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.admin-page .data-table th,
+.admin-page .table th {
+  white-space: nowrap;
+}
+
+/* 只有名称类长标识（用户名、算法名、数据库名、host:port）允许任意位置断行 */
+.admin-user-cell,
+.admin-user-cell strong,
+.db-admin-sub {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* 首列（用户名/算法名）留出最小宽度，避免短名称被生硬拆成两行 */
+.admin-page .table th:first-child,
+.admin-page .table td:first-child {
+  min-width: 168px;
+}
+
+.admin-user-cell {
+  min-width: 0;
+}
+
+.admin-user-cell strong {
+  color: var(--text-primary);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.admin-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.admin-actions .btn {
+  min-height: 30px;
+  padding: 4px 10px;
+  white-space: nowrap;
+}
+
+/* Button 基础样式是 border: none，outline/ghost 变体因此看不出按钮边界，
+   在管理端统一补上细边框与浅底，保证「图标 + 文字」按钮有明确可点击区域 */
+.admin-page .btn-outline {
+  border: 1px solid var(--border-medium);
+}
+
+.admin-page .btn-ghost {
+  border: 1px solid var(--border-light);
+  background-color: var(--bg-subtle);
+}
+
+/* 分页按钮与管理端其它按钮保持同一尺寸 */
+.admin-page .data-table-footer .btn {
+  min-height: 30px;
+  padding: 4px 12px;
+  font-size: 0.875rem;
+}
+
+.admin-toolbar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--spacing-md);
+}
+
+.admin-search-form {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--spacing-sm);
+  flex: 1;
+  min-width: 0;
+  max-width: 720px;
+}
+
+.admin-search-form .input-group {
+  flex: 1;
+  min-width: 220px;
+  margin-bottom: 0;
+}
+
+.admin-search-form .input-field {
+  padding: 8px 12px;
+  font-size: 0.875rem;
+}
+
+/* 工具栏按钮与输入框等高，避免搜索/清空按钮明显高于输入框 */
+.admin-search-form .btn {
+  min-height: 38px;
+  padding: 8px 14px;
+  font-size: 0.875rem;
+}
+
+.admin-count {
+  color: var(--text-muted);
+  font-size: 0.875rem;
+  white-space: nowrap;
+}
+
+.admin-confirm {
+  margin: 0;
+  line-height: 1.8;
+  color: var(--text-medium);
+}
+
+.admin-confirm strong {
+  color: var(--text-primary);
+}
+
+@media (max-width: 900px) {
+  .admin-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .admin-search-form {
+    max-width: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .admin-search-form {
+    flex-wrap: wrap;
+  }
+
+  .admin-search-form .input-group {
+    flex-basis: 100%;
+  }
+}

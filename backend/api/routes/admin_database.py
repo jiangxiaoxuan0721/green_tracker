@@ -17,10 +17,17 @@ from database.create_user_database import (
     generate_user_database_name
 )
 from database.db_models.meta_model import UserDatabase, SchemaVersion, User
+from database.db_services.user_db_metrics import collect_metrics_for_user
+from api.routes.auth import require_admin
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/admin/database", tags=["database-management"])
+# 全路由统一要求管理员角色：未认证 401，普通用户 403
+router = APIRouter(
+    prefix="/admin/database",
+    tags=["database-management"],
+    dependencies=[Depends(require_admin)],
+)
 
 
 # Pydantic 模型
@@ -36,9 +43,34 @@ class DatabaseInfo(BaseModel):
     database_port: int
     is_active: bool
     created_at: datetime
-    storage_size_mb: Optional[int] = None
+    # 以下容量指标由用户库实时采集，失败时为 None 并在 metrics_error 中给出原因
+    storage_size_bytes: Optional[int] = None
+    storage_size_mb: Optional[float] = None
     table_count: Optional[int] = None
     record_count: Optional[int] = None
+    metrics_error: Optional[str] = None
+    metrics_collected_at: Optional[datetime] = None
+
+
+def _build_database_info(user_db: UserDatabase, user: Optional[User]) -> DatabaseInfo:
+    """组装单条数据库信息，容量指标实时采集"""
+    metrics = collect_metrics_for_user(user_db.user_id)
+    return DatabaseInfo(
+        user_id=user_db.user_id,
+        username=user.username if user else None,
+        email=user.email if user else None,
+        database_name=user_db.database_name,
+        database_host=user_db.database_host,
+        database_port=user_db.database_port,
+        is_active=user_db.is_active,
+        created_at=user_db.created_at,
+        storage_size_bytes=metrics["storage_size_bytes"],
+        storage_size_mb=metrics["storage_size_mb"],
+        table_count=metrics["table_count"],
+        record_count=metrics["record_count"],
+        metrics_error=metrics["metrics_error"],
+        metrics_collected_at=metrics["metrics_collected_at"],
+    )
 
 
 class DatabaseCreateRequest(BaseModel):
@@ -72,20 +104,7 @@ async def list_user_databases(
     for user_db in user_dbs:
         # 获取用户信息
         user = db.query(User).filter(User.userid == user_db.user_id).first()
-
-        result.append(DatabaseInfo(
-            user_id=user_db.user_id,
-            username=user.username if user else None,
-            email=user.email if user else None,
-            database_name=user_db.database_name,
-            database_host=user_db.database_host,
-            database_port=user_db.database_port,
-            is_active=user_db.is_active,
-            created_at=user_db.created_at,
-            storage_size_mb=user_db.storage_size_mb,
-            table_count=user_db.table_count,
-            record_count=user_db.record_count
-        ))
+        result.append(_build_database_info(user_db, user))
 
     return result
 
@@ -118,19 +137,7 @@ async def get_database_info(
     # 获取用户信息
     user = db.query(User).filter(User.userid == user_db.user_id).first()
 
-    return DatabaseInfo(
-        user_id=user_db.user_id,
-        username=user.username if user else None,
-        email=user.email if user else None,
-        database_name=user_db.database_name,
-        database_host=user_db.database_host,
-        database_port=user_db.database_port,
-        is_active=user_db.is_active,
-        created_at=user_db.created_at,
-        storage_size_mb=user_db.storage_size_mb,
-        table_count=user_db.table_count,
-        record_count=user_db.record_count
-    )
+    return _build_database_info(user_db, user)
 
 
 @router.post("/create")

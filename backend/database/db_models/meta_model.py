@@ -10,6 +10,10 @@ import uuid
 
 from database.main_db import Base as MetaBase
 
+# 用户角色
+USER_ROLE = "user"
+ADMIN_ROLE = "admin"
+
 
 class UserDatabase(MetaBase):
     """
@@ -79,6 +83,7 @@ class User(MetaBase):
     email = Column(String(100), nullable=True, index=True, comment="邮箱")
     password_hash = Column(String(255), nullable=False, comment="密码哈希（bcrypt）")
     status = Column(String(20), nullable=False, default='active', comment="用户状态：active/suspended/deleted")
+    role = Column(String(20), nullable=False, default=USER_ROLE, index=True, comment="用户角色：user/admin")
     subscription_plan = Column(String(20), nullable=False, default='basic', comment="订阅计划：basic/pro/enterprise")
     storage_quota_gb = Column(Integer, nullable=False, default=10, comment="存储配额（GB）")
     storage_used_gb = Column(Integer, nullable=False, default=0, comment="已用存储（GB）")

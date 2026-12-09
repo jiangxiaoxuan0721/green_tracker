@@ -3,25 +3,48 @@ import { useEffect } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { useAuth } from '@/hooks/auth/useAuth'
 import { 
-  LayoutDashboard, Grid3X3, Radio, ListTodo, Database, BarChart3, 
-  Cpu, Settings, FileText, LogOut, KeyRound, Tags 
+  LayoutDashboard, Grid3X3, Radio, ListTodo, Database, BarChart3,
+  Cpu, Settings, FileText, LogOut, KeyRound, Tags, Server, Users, Boxes
 } from 'lucide-react'
 import { motion } from 'framer-motion'
 import { DeployTasksFab } from '@/components/deploy/DeployTasksFab'
 import './Dashboard.css'
 import './AdditionalStyles.css'
 
+const ADMIN_PATHS = [
+  '/dashboard/admin-overview',
+  '/dashboard/admin-users',
+  '/dashboard/admin-usage',
+  '/dashboard/admin-algorithms',
+  '/dashboard/database-admin'
+]
+
 const Dashboard = () => {
   const navigate = useNavigate()
   const location = useLocation()
-  const { isAuthenticated, loading, logout } = useAuth()
+  const { isAuthenticated, isAdmin, loading, logout } = useAuth()
 
-  // 检查用户是否已登录
+  // 登录检查 + 按角色限制可访问的 Dashboard 页面
   useEffect(() => {
-    if (!loading && !isAuthenticated) {
-      navigate('/login')
+    if (loading) return
+
+    if (!isAuthenticated) {
+      navigate('/login', { replace: true })
+      return
     }
-  }, [isAuthenticated, loading, navigate])
+
+    const inDashboard = location.pathname.startsWith('/dashboard')
+    const inAdminPage = ADMIN_PATHS.some((path) => location.pathname.startsWith(path))
+
+    if (isAdmin && inDashboard && !inAdminPage) {
+      navigate('/dashboard/admin-overview', { replace: true })
+      return
+    }
+
+    if (!isAdmin && inAdminPage) {
+      navigate('/dashboard', { replace: true })
+    }
+  }, [isAuthenticated, isAdmin, loading, location.pathname, navigate])
 
   // 如果正在验证身份，显示加载状态
   if (loading) {
@@ -43,8 +66,17 @@ const Dashboard = () => {
     )
   }
   
-  // 菜单项数据 - 包含图标
-  const menuItems = [
+  // 管理账号：只显示管理内容
+  const adminMenuItems = [
+    { id: 'admin-overview', label: '平台概览', path: '/dashboard/admin-overview', icon: LayoutDashboard },
+    { id: 'admin-users', label: '用户管理', path: '/dashboard/admin-users', icon: Users },
+    { id: 'admin-usage', label: '用量管理', path: '/dashboard/admin-usage', icon: BarChart3 },
+    { id: 'admin-algorithms', label: '算法管理', path: '/dashboard/admin-algorithms', icon: Boxes },
+    { id: 'database-admin', label: '数据库管理', path: '/dashboard/database-admin', icon: Server }
+  ]
+
+  // 普通账号：不显示任何管理入口
+  const userMenuItems = [
     { id: 'overview', label: '概览', path: '/dashboard', icon: LayoutDashboard },
     { id: 'fields', label: '地块管理', path: '/dashboard/fields', icon: Grid3X3 },
     { id: 'devices', label: '设备管理', path: '/dashboard/devices', icon: Radio },
@@ -57,6 +89,8 @@ const Dashboard = () => {
     { id: 'system', label: '系统设置', path: '/dashboard/system', icon: Settings },
     { id: 'logs', label: '日志查看', path: '/dashboard/logs', icon: FileText }
   ]
+
+  const menuItems = isAdmin ? adminMenuItems : userMenuItems
 
   const handleLogout = () => {
     logout()
@@ -127,8 +161,8 @@ const Dashboard = () => {
         </ul>
       </div>
       <div className="dashboard-content">
-        {/* 构建任务栏：嵌入内容流（侧边栏与页面内容之间），不再悬浮遮挡 */}
-        <DeployTasksFab />
+        {/* 构建任务栏：普通用户功能，管理员界面不显示 */}
+        {!isAdmin && <DeployTasksFab />}
         <div className="content-section">
           <Outlet />
         </div>
