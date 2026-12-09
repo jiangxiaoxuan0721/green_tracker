@@ -12,7 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from database.db_models.meta_model import Algorithm, ApiKey, User, UserDatabase
-from database.db_services.user_db_metrics import collect_user_db_metrics
+from database.db_services.user_db_metrics import collect_metrics_for_user
 from database.db_services.user_service import is_admin
 from database.user_db_manager import db_manager, get_user_db
 from storage.minio_client import MinioClient, minio_client
@@ -74,16 +74,17 @@ def build_platform_overview(db: Session) -> Dict[str, Any]:
                 session = get_user_db(str(user.userid))
                 for key, table_name in USER_TABLE_COUNTS.items():
                     counts[key] = _safe_count(session, table_name)
-                metrics = collect_user_db_metrics(session)
             except Exception:
                 failed_user_dbs += 1
-                metrics["metrics_error"] = "无法连接用户数据库"
             finally:
                 if session is not None:
                     try:
                         session.close()
                     except Exception:
                         pass
+
+            # 容量指标走短连接 + 缓存，避免为所有用户库常驻连接池
+            metrics = collect_metrics_for_user(str(user.userid))
 
         for key in totals:
             totals[key] += counts[key]
