@@ -13,6 +13,9 @@ from .user_service import (
     reset_password,
     save_verification_code,
     verify_and_clear_code,
+    cleanup_pending_user,
+    is_admin,
+    ensure_admin_user,
 )
 
 from .feedback_service import (
@@ -44,7 +47,10 @@ from .collection_session_service import (
     delete_collection_session,
     get_latest_collection_session_by_field,
     get_collection_sessions_by_status,
-    get_collection_sessions_with_field_info
+    get_collection_sessions_with_field_info,
+    count_collection_sessions_with_field_info,
+    get_available_sessions_for_device,
+    auto_complete_expired_sessions
 )
 
 from .raw_data_service import (
@@ -79,6 +85,21 @@ from .log_service import (
     clear_logs,
 )
 
+from .device_key_binding_service import (
+    record_binding,
+    get_binding,
+)
+
+from .device_command_service import (
+    create_command,
+    get_command,
+    list_commands,
+    get_pending_commands,
+    mark_delivered,
+    mark_result,
+    cancel_command
+)
+
 __all__ = [
     "create_user",
     "verify_user",
@@ -89,6 +110,9 @@ __all__ = [
     "reset_password",
     "save_verification_code",
     "verify_and_clear_code",
+    "cleanup_pending_user",
+    "is_admin",
+    "ensure_admin_user",
     "reset_password",
     "create_feedback",
     "get_feedback_by_id",
@@ -110,6 +134,9 @@ __all__ = [
     "get_latest_collection_session_by_field",
     "get_collection_sessions_by_status",
     "get_collection_sessions_with_field_info",
+    "count_collection_sessions_with_field_info",
+    "get_available_sessions_for_device",
+    "auto_complete_expired_sessions",
     "create_raw_data",
     "get_raw_data_by_id",
     "get_raw_data_list_for_frontend",
@@ -133,4 +160,13 @@ __all__ = [
     "get_log_sources",
     "delete_log",
     "clear_logs",
+    "create_command",
+    "get_command",
+    "list_commands",
+    "get_pending_commands",
+    "mark_delivered",
+    "mark_result",
+    "cancel_command",
+    "record_binding",
+    "get_binding",
 ]

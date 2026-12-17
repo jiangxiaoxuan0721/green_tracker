@@ -59,3 +59,15 @@
   height: 18px;
   font-size: 10px;
 }
+
+/* 地址搜索定位标记 */
+.map-locate-pin {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: #f59e0b;
+  border: 3px solid #ffffff;
+  box-shadow:
+    0 0 0 6px rgba(245, 158, 11, 0.35),
+    0 2px 6px rgba(0, 0, 0, 0.35);
+}

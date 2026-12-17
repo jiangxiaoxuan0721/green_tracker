@@ -1,6 +1,6 @@
-# 🏛️ Green Tracker 架构设计
+# 🏛️ 绿意追踪农业管控云服务平台 架构设计
 
-本文描述 Green Tracker 的运行时拓扑、分层结构、数据模型与 API 路由清单。
+本文描述绿意追踪农业管控云服务平台的运行时拓扑、分层结构、数据模型与 API 路由清单。
 面向**首次接手代码的开发者**：想直接跑起来请先看 [`README.md`](README.md) 与 [`DEVELOPMENT.md`](DEVELOPMENT.md)。
 
 ---
@@ -33,13 +33,18 @@ Nginx (:80/:443)              终止 TLS、反向代理
 |----|------|------|
 | 前端 SPA | `frontend/src` | React 18 + Vite 5。页面在 `pages/Dashboard/`，接口封装在 `services/`，状态用 zustand |
 | API 路由 | `backend/api/routes` | FastAPI 路由，仅做参数校验与响应组装 |
+| 路由共享依赖 | `backend/api/dependencies.py` | 跨路由/跨模块复用的 FastAPI 依赖（如设备控制授权守卫） |
 | 数据模型 | `backend/api/schemas` | Pydantic 请求 / 响应模型 |
 | 业务服务 | `backend/database/db_services` | 数据库读写与业务规则 |
 | ORM 模型 | `backend/database/db_models` | SQLAlchemy 2.0 模型（`meta_model.py` 元库、`user_models.py` 用户库） |
 | 存储 | `backend/storage` | MinIO 客户端、Dockerfile 生成、容器与镜像构建 |
 | 设备通信 | `backend/mqtt` | MQTT 客户端、设备状态管理与路由 |
+| 后台调度 | `backend/scheduler` | 周期性数据维护任务，守护线程随应用生命周期启停 |
+| 共享工具 | `backend/utils` | 与框架无关的通用能力：缓存、邮件、图像处理、**API 密钥权限定义**（`utils/permissions.py`） |
 
 依赖方向：**路由 → 服务 → 模型**，路由层不直接写 SQL。
+`backend/utils` 是不依赖 FastAPI 的共享叶子层，可被任意层依赖；**禁止反向依赖**
+（服务层不得被 `api`/`mqtt` 之外的方向倒灌，权限定义因此放在 `utils` 而非 `api`）。
 
 ---
 
@@ -109,8 +114,24 @@ Nginx (:80/:443)              终止 TLS、反向代理
 | PUT | `/{session_id}` | 更新会话 |
 | DELETE | `/{session_id}` | 删除会话 |
 | GET | `/field/{field_id}` | 按地块查询会话 |
+| GET | `/field/{field_id}/latest` | 该地块最新会话（可按 `mission_type` 过滤，无结果返回 404） |
 | GET | `/status/{status}` | 按状态查询会话 |
 | POST | `/active_sessions` | 批量查询活跃会话 |
+
+> **分页约定**：列表接口统一使用 `limit` / `offset`，响应体为数组。
+> `GET /` 会把符合过滤条件的总条数放在响应头 `X-Total-Count` 中（CORS 已暴露该头），前端据此渲染分页器。
+
+> **设备下发规则**：任务可通过 `device_id` 指定由哪台设备执行。
+> - 指定了设备：只有该设备能拉到此任务
+> - 未指定（`device_id` 为 NULL）：所有设备均可执行
+>
+> 远程设备通过 `POST /active_sessions` 拉取可执行任务时，用 `?device_id=xxx` 或 `X-Device-Id` 请求头标识自己；
+> 服务端返回"指派给该设备的任务"+"未指派的任务"。不传设备标识则不过滤（兼容旧设备）。
+> 设备被删除时外键 `ON DELETE SET NULL`，任务自动回退为"所有设备可执行"。
+
+> **超期自动完成**：任务的 `end_time` 早于当前时间且状态仍为 `planned` / `running` 时会自动置为 `completed`。
+> 由 `backend/scheduler/session_auto_complete.py` 周期性扫描所有用户库执行（间隔 `SESSION_AUTO_COMPLETE_INTERVAL`，默认 60s）；
+> 上述查询接口在返回前也会对当前用户库兜底执行一次，因此即使调度被禁用，读到的状态依然是最新的。
 
 ### 原始数据 `/api/raw-data`
 
@@ -130,6 +151,8 @@ Nginx (:80/:443)              终止 TLS、反向代理
 | PUT | `/{raw_data_id}/ai-status` | 更新 AI 状态 |
 | GET/POST | `/{raw_data_id}/tags` | 标签读写 |
 | GET | `/{raw_data_id}/thumbnail` | 缩略图 |
+| GET | `/integrity/object-keys` | 原始数据 ↔ 对象存储一致性体检 |
+| POST | `/integrity/object-keys/cleanup` | 清理悬空的原始数据记录（默认 dry-run） |
 
 ### API 密钥 `/api/api-keys`
 
@@ -141,6 +164,23 @@ Nginx (:80/:443)              终止 TLS、反向代理
 | PUT | `/{key_id}` | 更新密钥 |
 | DELETE | `/{key_id}` | 删除密钥 |
 | POST | `/validate` | 校验密钥 |
+| GET | `/permissions` | 权限定义清单（供前端/第三方拉取，避免硬编码） |
+
+### 设备指令 `/api/device-commands`
+
+权限：`device_control`。云端侧用 JWT，设备侧用 API Key + `X-Device-Id`。
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET | `/catalog` | 支持的指令清单（唯一源 `backend/mqtt/command_defs.py`） |
+| POST | `/heartbeat` | 设备上报所用密钥（签到·能力协商），不要求 `device_control` |
+| GET | `/devices/{device_id}/grant` | 该设备的远程控制授权状态 |
+| POST | `/` | 下发指令（MQTT 优先，失败降级为轮询） |
+| GET | `/` | 指令列表（分页，支持设备/状态/指令名过滤） |
+| GET | `/pending` | 设备拉取待执行指令（设备侧轮询通道） |
+| POST | `/{command_id}/result` | 设备回执（`acked` / `failed`） |
+| POST | `/{command_id}/cancel` | 取消指令 |
+| GET | `/{command_id}` | 指令详情 |
 
 ### 算法 `/api/algorithms`
 
@@ -223,6 +263,8 @@ Nginx (:80/:443)              终止 TLS、反向代理
 |------|------|
 | 用户认证 | JWT（`SECRET_KEY` / `JWT_ALGORITHM` / `JWT_EXPIRE_MINUTES`），密码 bcrypt 哈希 |
 | 设备 / 第三方接入 | API Key（`/api/api-keys`、`/api-keys/validate`） |
+| 密钥权限 | `data_upload` / `data_read` / `device_control`，定义见 `backend/utils/permissions.py`，详见 [`docs/features/api_key_permissions.md`](docs/features/api_key_permissions.md) |
+| 设备控制授权 | 设备用 `POST /api/device-commands/heartbeat` 上报所用密钥，云端据此判定该设备能否被控制 |
 | 租户隔离 | 每用户独立数据库（见第 3 节） |
 | 传输安全 | Nginx 终止 HTTPS，后端仅监听本地 |
 | 跨域 | `CORS_ORIGINS` / `CORS_METHODS` / `CORS_HEADERS` |
@@ -248,6 +290,9 @@ Nginx (:80/:443)              终止 TLS、反向代理
 - [`docs/architecture/database_redesign_v2.md`](docs/architecture/database_redesign_v2.md) — 数据库 v2 设计（现行架构）
 - [`docs/architecture/minio_documentation.md`](docs/architecture/minio_documentation.md) — MinIO 存储
 - [`docs/features/algorithm_development_guide.md`](docs/features/algorithm_development_guide.md) — 算法接入规范
+- [`docs/features/api_key_permissions.md`](docs/features/api_key_permissions.md) — API 密钥权限体系
+- [`docs/features/data_integrity.md`](docs/features/data_integrity.md) — 原始数据 ↔ 对象存储一致性巡检
+- [`docs/features/device_onboarding.md`](docs/features/device_onboarding.md) — 设备端接入（签到 / 指令 / 回执 / 排错）
 - [`docs/features/thumbnail_feature_guide.md`](docs/features/thumbnail_feature_guide.md) — 缩略图链路
 - [`docs/setup/https-setup.md`](docs/setup/https-setup.md) — Nginx 与 HTTPS 部署
 - [`docs/README.md`](docs/README.md) — 文档总索引

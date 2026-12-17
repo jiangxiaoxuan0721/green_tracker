@@ -9,7 +9,8 @@ from database.db_services.log_service import create_log
 from database.db_models.meta_model import User
 from api.schemas.algorithm import (
     AlgorithmCreate, AlgorithmUpdate, AlgorithmResponse,
-    AlgorithmListResponse, AlgorithmUploadResponse, ReviewCreate, ReviewResponse
+    AlgorithmListResponse, AlgorithmUploadResponse, AlgorithmUploadCompleteRequest,
+    ReviewCreate, ReviewResponse
 )
 from api.routes.auth import get_current_user
 from storage.algorithm_deploy_service import get_deploy_service, BuildInProgressError
@@ -19,8 +20,13 @@ from starlette.concurrency import run_in_threadpool
 import json
 import logging
 import os
+import re
+import shutil
+import tempfile
+import time
 import uuid
 from functools import wraps
+from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +35,67 @@ router = APIRouter(prefix="/algorithms", tags=["algorithms"])
 # 算法包大小硬上限（1 GB，与前端 VITE_MAX_FILE_SIZE 对齐）
 # nginx client_max_body_size 0 已在网关层放开，这里做应用层兜底防滥用
 MAX_ALGORITHM_PACKAGE_SIZE = 1024 * 1024 * 1024
+
+# 分片上传配置：每片 4MB（前端同步），服务端单块放宽到 16MB 以兼容不同分片大小
+MAX_UPLOAD_CHUNK_SIZE = 16 * 1024 * 1024
+MAX_UPLOAD_CHUNKS = 4096
+UPLOAD_CHUNK_ROOT = Path(tempfile.gettempdir()) / "green_tracker_upload_chunks"
+_UPLOAD_ID_RE = re.compile(r"^[0-9a-fA-F-]{32,36}$")
+UPLOAD_CHUNK_TTL_SECONDS = 24 * 3600
+
+
+def _cleanup_stale_upload_chunks() -> None:
+    """清理超过 24h 未更新的残片目录/合并临时文件，避免取消上传后占满临时盘。"""
+    try:
+        if not UPLOAD_CHUNK_ROOT.is_dir():
+            return
+        cutoff = time.time() - UPLOAD_CHUNK_TTL_SECONDS
+        for entry in UPLOAD_CHUNK_ROOT.iterdir():
+            try:
+                if entry.stat().st_mtime >= cutoff:
+                    continue
+                if entry.is_dir():
+                    shutil.rmtree(entry, ignore_errors=True)
+                else:
+                    entry.unlink(missing_ok=True)
+            except Exception:
+                continue
+    except Exception:
+        pass
+
+
+def _upload_chunk_dir(upload_id: str) -> Path:
+    """校验 upload_id 并返回分片临时目录（限制在系统临时目录内，避免路径穿越）。"""
+    if not _UPLOAD_ID_RE.match(upload_id or ""):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="无效的 upload_id",
+        )
+    upload_dir = UPLOAD_CHUNK_ROOT / upload_id
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    return upload_dir
+
+
+def _validate_package_meta(filename: str, file_size: int) -> None:
+    """算法包文件名/大小校验（单包上传与分片完成共用）。"""
+    if not filename.lower().endswith(".zip"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="仅支持ZIP格式的算法包",
+        )
+    if file_size == 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="上传文件为空",
+        )
+    if file_size > MAX_ALGORITHM_PACKAGE_SIZE:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=(
+                f"算法包大小 {file_size / (1024 * 1024):.1f} MB 超过上限 "
+                f"{MAX_ALGORITHM_PACKAGE_SIZE // (1024 * 1024)} MB（1 GB）"
+            ),
+        )
 
 
 def _algorithm_to_response(algorithm: Algorithm) -> AlgorithmResponse:
@@ -141,70 +208,39 @@ async def get_algorithm_detail(algorithm_id: str, db: Session = Depends(get_meta
     return _algorithm_to_response(algorithm)
 
 
-@router.post("/upload", response_model=AlgorithmUploadResponse)
-@_standard_errors("上传算法")
-async def upload_algorithm(
-    file: UploadFile = File(...),
-    name: str = Form(...),
-    description: str = Form(None),
-    category: str = Form(None),
-    tags: str = Form("[]"),
-    version: str = Form("1.0.0"),
-    framework: str = Form(None),
-    input_type: str = Form("image"),
-    output_type: str = Form("json"),
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_meta_db)
-):
-    """
-    上传算法包
+async def _finalize_algorithm_upload(
+    *,
+    db: Session,
+    current_user: User,
+    filename: str,
+    file_obj: BinaryIO,
+    file_size: int,
+    name: str,
+    description: Optional[str],
+    category: Optional[str],
+    tags_list: List[str],
+    version: str,
+    framework: Optional[str],
+    input_type: str,
+    output_type: str,
+) -> AlgorithmUploadResponse:
+    """上传完成后半段：写 MinIO → 建 Algorithm 记录 → 自动触发构建 → 记日志。
 
-    上传算法ZIP包，包含 algorithm.yaml 元数据和代码；
-    上传成功后服务端自动异步触发构建（P0.1 闭环），task_id + stream_url 一并返回。
+    单包直传与分片合并共用，确保两条上传路径行为与响应完全一致。
     """
-    # 解析tags
-    try:
-        tags_list = json.loads(tags) if tags else []
-    except Exception:
-        tags_list = []
-
     # ★ 关键：预生成一个 uuid，让 MinIO 路径前缀 == Algorithm.uuid（消除 P0.2 的不一致）
     algorithm_uuid = str(uuid.uuid4())
-
-    # 检查文件类型（filename 可能缺失，避免无保护调用抛 AttributeError）
-    filename = file.filename or ''
-    if not filename.lower().endswith('.zip'):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="仅支持ZIP格式的算法包"
-        )
-
-    # 文件大小：不读入内存（Starlette 已把大文件溢写至磁盘临时文件）
-    file_size = await _resolve_upload_size(file)
-    if file_size == 0:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="上传文件为空"
-        )
-    if file_size > MAX_ALGORITHM_PACKAGE_SIZE:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=(
-                f"算法包大小 {file_size / (1024 * 1024):.1f} MB 超过上限 "
-                f"{MAX_ALGORITHM_PACKAGE_SIZE // (1024 * 1024)} MB（1 GB）"
-            ),
-        )
-
-    # 流式上传到 MinIO：直接把 SpooledTemporaryFile 交给 put_object，
-    # 避免 1GB 级算法包全量驻留内存（原先 await file.read() + BytesIO 双份拷贝）。
-    # put_object 为同步阻塞 IO，放线程池执行以免阻塞事件循环。
     minio_path = f"{algorithm_uuid}/{filename}"
 
+    # 流式上传到 MinIO：直接把文件对象交给 put_object，
+    # 避免 1GB 级算法包全量驻留内存（原先 await file.read() + BytesIO 双份拷贝）。
+    # put_object 为同步阻塞 IO，放线程池执行以免阻塞事件循环。
     def _upload_package() -> int:
+        file_obj.seek(0)
         return get_minio_client().upload_file(
             bucket=MinioClient.ALGORITHMS_BUCKET,
             object_name=minio_path,
-            data=file.file,
+            data=file_obj,
             content_type="application/zip",
             length=file_size,
         )
@@ -265,6 +301,218 @@ async def upload_algorithm(
         task_id=task_id,
         stream_url=stream_url,
     )
+
+
+@router.post("/upload", response_model=AlgorithmUploadResponse)
+@_standard_errors("上传算法")
+async def upload_algorithm(
+    file: UploadFile = File(...),
+    name: str = Form(...),
+    description: str = Form(None),
+    category: str = Form(None),
+    tags: str = Form("[]"),
+    version: str = Form("1.0.0"),
+    framework: str = Form(None),
+    input_type: str = Form("image"),
+    output_type: str = Form("json"),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_meta_db)
+):
+    """
+    上传算法包（单次整包上传，保留用于小包与兼容既有调用方）
+
+    上传算法ZIP包，包含 algorithm.yaml 元数据和代码；
+    上传成功后服务端自动异步触发构建（P0.1 闭环），task_id + stream_url 一并返回。
+    """
+    # 解析tags
+    try:
+        tags_list = json.loads(tags) if tags else []
+    except Exception:
+        tags_list = []
+
+    # 检查文件类型（filename 可能缺失，避免无保护调用抛 AttributeError）
+    filename = file.filename or ''
+    file_size = await _resolve_upload_size(file)
+    _validate_package_meta(filename, file_size)
+
+    return await _finalize_algorithm_upload(
+        db=db,
+        current_user=current_user,
+        filename=filename,
+        file_obj=file.file,
+        file_size=file_size,
+        name=name,
+        description=description,
+        category=category,
+        tags_list=tags_list,
+        version=version,
+        framework=framework,
+        input_type=input_type,
+        output_type=output_type,
+    )
+
+
+@router.post("/upload/chunk")
+@_standard_errors("上传算法分片")
+async def upload_algorithm_chunk(
+    upload_id: str = Form(...),
+    chunk_index: int = Form(...),
+    total_chunks: int = Form(...),
+    total_size: int = Form(...),
+    filename: str = Form(...),
+    chunk: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+):
+    """上传算法包分片（每片建议 4MB，可单独重试，避免单请求大文件被链路重置）。"""
+    if not filename.lower().endswith(".zip"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="仅支持ZIP格式的算法包",
+        )
+    _validate_package_meta(filename, total_size)
+    if total_chunks < 1 or total_chunks > MAX_UPLOAD_CHUNKS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"分片数量必须在 1~{MAX_UPLOAD_CHUNKS} 之间",
+        )
+    if chunk_index < 0 or chunk_index >= total_chunks:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="chunk_index 超出范围",
+        )
+
+    chunk_size = await _resolve_upload_size(chunk)
+    if chunk_size <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="上传分片为空",
+        )
+    if chunk_size > MAX_UPLOAD_CHUNK_SIZE:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"单个分片超过上限 {MAX_UPLOAD_CHUNK_SIZE // (1024 * 1024)} MB",
+        )
+
+    upload_dir = _upload_chunk_dir(upload_id)
+    if chunk_index == 0:
+        await run_in_threadpool(_cleanup_stale_upload_chunks)
+    target = upload_dir / f"{chunk_index:06d}.part"
+    tmp_path = upload_dir / f"{chunk_index:06d}.part.tmp-{uuid.uuid4().hex}"
+
+    def _save_chunk() -> None:
+        chunk.file.seek(0)
+        with open(tmp_path, "wb") as out:
+            shutil.copyfileobj(chunk.file, out, length=1024 * 1024)
+        os.replace(tmp_path, target)
+
+    try:
+        await run_in_threadpool(_save_chunk)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        raise
+
+    return {
+        "upload_id": upload_id,
+        "chunk_index": chunk_index,
+        "received": chunk_size,
+    }
+
+
+@router.post("/upload/complete", response_model=AlgorithmUploadResponse)
+@_standard_errors("完成上传算法")
+async def complete_algorithm_upload(
+    payload: AlgorithmUploadCompleteRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_meta_db),
+):
+    """合并已上传分片，写 MinIO 并创建算法记录（校验所有分片完整后原子合并）。"""
+    filename = payload.filename or ""
+    _validate_package_meta(filename, payload.total_size)
+    if payload.total_chunks < 1 or payload.total_chunks > MAX_UPLOAD_CHUNKS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"分片数量必须在 1~{MAX_UPLOAD_CHUNKS} 之间",
+        )
+
+    if not _UPLOAD_ID_RE.match(payload.upload_id or ""):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="无效的 upload_id",
+        )
+    upload_dir = UPLOAD_CHUNK_ROOT / payload.upload_id
+    if not upload_dir.is_dir():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="上传会话不存在或已过期，请重新上传",
+        )
+
+    combined_path = UPLOAD_CHUNK_ROOT / f"{payload.upload_id}.combined.zip"
+
+    def _concat_chunks() -> None:
+        total = 0
+        with open(combined_path, "wb") as out:
+            for index in range(payload.total_chunks):
+                part_path = upload_dir / f"{index:06d}.part"
+                if not part_path.is_file():
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"上传分片不完整：缺少第 {index + 1}/{payload.total_chunks} 片，请重新上传",
+                    )
+                with open(part_path, "rb") as src:
+                    while True:
+                        buf = src.read(1024 * 1024)
+                        if not buf:
+                            break
+                        out.write(buf)
+                        total += len(buf)
+        if total != payload.total_size:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"分片合并大小不一致（收到 {total} 字节，"
+                    f"预期 {payload.total_size} 字节），请重新上传"
+                ),
+            )
+
+    try:
+        await run_in_threadpool(_concat_chunks)
+    except Exception:
+        try:
+            combined_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        raise
+
+    success = False
+    try:
+        with open(combined_path, "rb") as combined_file:
+            response = await _finalize_algorithm_upload(
+                db=db,
+                current_user=current_user,
+                filename=filename,
+                file_obj=combined_file,
+                file_size=payload.total_size,
+                name=payload.name,
+                description=payload.description,
+                category=payload.category,
+                tags_list=payload.tags or [],
+                version=payload.version,
+                framework=payload.framework,
+                input_type=payload.input_type or "image",
+                output_type=payload.output_type or "json",
+            )
+        success = True
+        return response
+    finally:
+        try:
+            combined_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        if success:
+            shutil.rmtree(upload_dir, ignore_errors=True)
 
 
 @router.put("/{algorithm_id}", response_model=AlgorithmResponse)

@@ -36,23 +36,8 @@
   color: var(--primary-color);
 }
 
-.logo-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 40px;
-  height: 40px;
-  background: linear-gradient(135deg, var(--primary-color), var(--primary-light));
-  border-radius: var(--radius-md);
-  box-shadow: 0 2px 8px var(--primary-medium);
-}
-
-.logo-emoji {
-  font-size: 1.2rem;
-  filter: grayscale(100%) brightness(200%);
-}
-
 .logo-text {
+  white-space: nowrap;
   background: linear-gradient(135deg, var(--text-primary), var(--primary-color));
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
@@ -125,7 +110,9 @@
   }
   
   .logo-text {
-    display: none;
+    font-size: 0.78rem;
+    line-height: 1.2;
+    white-space: normal;
   }
   
   .nav-link span {

@@ -1,13 +1,22 @@
-import { useState, useEffect } from 'react'
-import { Eye } from 'lucide-react'
+import { useState, useEffect, useRef } from 'react'
+import { Database, Upload, Download } from 'lucide-react'
 import { useAuth } from '@/hooks/auth/useAuth'
 import { rawDataService } from '@/services/rawDataService'
 import { collectionSessionService } from '@/services/collectionSessionService'
 import { Button, PageHeader } from '@/components/ui'
-import { DataTable, FilterPanel, FilterSelect } from '@/components/business'
+import { DataTable, FilterPanel, FilterInput, FilterSelect } from '@/components/business'
 import ImageThumbnail from '@/components/ui/ImageThumbnail'
+import DataUploadDialog from './DataUploadDialog'
 import '../AdditionalStyles.css'
 import './DataView.css'
+
+const INITIAL_FILTERS = {
+  sessionId: 'all',
+  dataType: 'all',
+  dataSubtype: 'all',
+  startTime: '',
+  endTime: ''
+}
 
 const DataView = () => {
   const { user } = useAuth()
@@ -15,18 +24,17 @@ const DataView = () => {
   const [availableDataTypes, setAvailableDataTypes] = useState([])
   const [availableDataSubtypes, setAvailableDataSubtypes] = useState([])
   
-  const [filters, setFilters] = useState({
-    sessionId: 'all',
-    dataType: 'all',
-    dataSubtype: 'all'
-  })
+  const [filters, setFilters] = useState(INITIAL_FILTERS)
   
   const [currentPage, setCurrentPage] = useState(1)
   const [total, setTotal] = useState(0)
   const [data, setData] = useState([])
   const [loading, setLoading] = useState(false)
+  // 筛选条件变更后、结果返回前的查询态，用于与「查无数据」区分
+  const [querying, setQuerying] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [showExportMenu, setShowExportMenu] = useState(false)
+  const [showUploadDialog, setShowUploadDialog] = useState(false)
 
   // 翻译映射：仅三大数据大类，旧类型保留兼容
   const dataTypeTranslations = {
@@ -205,6 +213,10 @@ const DataView = () => {
         session_id: filters.sessionId !== 'all' ? filters.sessionId : undefined,
         data_type: filters.dataType !== 'all' ? filters.dataType : undefined,
         data_subtype: filters.dataSubtype !== 'all' ? filters.dataSubtype : undefined,
+        // datetime-local 值是本地时间字符串（无时区），直接传给后端
+        // 用 datetime.fromisoformat 解析成 naive datetime，与库内 capture_time 一致
+        start_time: filters.startTime || undefined,
+        end_time: filters.endTime || undefined,
         user_id: user.id
       }
       
@@ -218,6 +230,7 @@ const DataView = () => {
       console.error('获取数据列表失败:', err)
     } finally {
       setLoading(false)
+      setQuerying(false)
     }
   }
 
@@ -225,11 +238,19 @@ const DataView = () => {
     fetchData(1)
   }, [user?.id])
 
-  // 监听filters变化，自动获取数据
+  // 监听filters变化，自动获取数据；首屏由上面的 effect 负责，这里只处理用户主动筛选
+  const filtersAppliedRef = useRef(false)
+
   useEffect(() => {
-    if (user?.id) {
-      fetchData(1)
+    if (!user?.id) return
+
+    if (!filtersAppliedRef.current) {
+      filtersAppliedRef.current = true
+      return
     }
+
+    setQuerying(true)
+    fetchData(1)
   }, [filters, user?.id])
 
   const handleFilterChange = (newFilters) => {
@@ -265,6 +286,12 @@ const DataView = () => {
     fetchData(newPage)
   }
 
+  // 上传完成后回到第一页重新拉取，确保新数据出现在列表里
+  const handleUploaded = () => {
+    setCurrentPage(1)
+    fetchData(1)
+  }
+
   const handleExport = async (format) => {
     if (!user?.id) return
 
@@ -277,6 +304,8 @@ const DataView = () => {
         session_id: filters.sessionId !== 'all' ? filters.sessionId : undefined,
         data_type: filters.dataType !== 'all' ? filters.dataType : undefined,
         data_subtype: filters.dataSubtype !== 'all' ? filters.dataSubtype : undefined,
+        start_time: filters.startTime || undefined,
+        end_time: filters.endTime || undefined,
         format
       })
     } catch (err) {
@@ -310,13 +339,10 @@ const DataView = () => {
     ...availableDataSubtypes
   ]
 
+  const isFileRecord = (record) =>
+    record.data_type === 'image' || record.data_type === 'file' || record.data_type === 'video'
+
   const columns = [
-    {
-      title: 'ID',
-      dataIndex: 'id',
-      render: (id) => id ? `${id.slice(0, 6)}...` : '-',
-      style: { width: '80px' }
-    },
     {
       title: '采集时间',
       dataIndex: 'capture_time',
@@ -337,7 +363,7 @@ const DataView = () => {
       dataIndex: 'data_value',
       render: (value, record) => {
         // 如果是图像类型或文件类型，显示文字链接
-        if (record.data_type === 'image' || record.data_type === 'file') {
+        if (isFileRecord(record)) {
           return (
             <ImageThumbnail 
               record={record}
@@ -352,7 +378,9 @@ const DataView = () => {
     },
     {
       title: '数据格式',
-      dataIndex: 'data_format'
+      dataIndex: 'data_format',
+      // 数值型数据统一显示「值」；历史数据未写入 data_format 时同样兜底
+      render: (format, record) => (isFileRecord(record) ? format || '-' : format || '值')
     },
     {
       title: '质量评分',
@@ -364,48 +392,58 @@ const DataView = () => {
   return (
     <div className="dashboard-data-view">
       <PageHeader
-        icon={Eye}
-        title="数据查看"
-        description="查看和导出采集数据，支持多种格式"
+        icon={Database}
+        title="数据管理"
+        description="统一管理采集数据：上传、筛选与导出"
         actions={
-          <div className="export-wrapper">
+          <div className="dv-actions">
             <Button
               variant="primary"
-              onClick={() => setShowExportMenu(!showExportMenu)}
-              disabled={loading || exporting}
+              icon={Upload}
+              onClick={() => setShowUploadDialog(true)}
             >
-              {exporting ? '导出中...' : '导出数据 ▼'}
+              数据上传
             </Button>
-            {showExportMenu && (
-              <div className="export-menu">
-                <div className="export-menu-item" onClick={() => handleExport('csv')}>
-                  <span className="export-icon">📊</span>
-                  <div className="export-info">
-                    <span className="export-title">CSV 表格</span>
-                    <span className="export-desc">适合Excel分析，包含所有数值数据</span>
+            <div className="export-wrapper">
+              <Button
+                variant="outline"
+                icon={Download}
+                onClick={() => setShowExportMenu(!showExportMenu)}
+                disabled={loading || querying || exporting}
+              >
+                {exporting ? '导出中...' : '导出数据 ▼'}
+              </Button>
+              {showExportMenu && (
+                <div className="export-menu">
+                  <div className="export-menu-item" onClick={() => handleExport('csv')}>
+                    <span className="export-icon">📊</span>
+                    <div className="export-info">
+                      <span className="export-title">CSV 表格</span>
+                      <span className="export-desc">适合Excel分析，包含所有数值数据</span>
+                    </div>
+                  </div>
+                  <div className="export-menu-item" onClick={() => handleExport('json')}>
+                    <span className="export-icon">📋</span>
+                    <div className="export-info">
+                      <span className="export-title">JSON 数据</span>
+                      <span className="export-desc">完整数据格式，包含元数据</span>
+                    </div>
+                  </div>
+                  <div className="export-menu-item" onClick={() => handleExport('zip')}>
+                    <span className="export-icon">📦</span>
+                    <div className="export-info">
+                      <span className="export-title">ZIP 压缩包</span>
+                      <span className="export-desc">图片/视频文件 + CSV元数据</span>
+                    </div>
                   </div>
                 </div>
-                <div className="export-menu-item" onClick={() => handleExport('json')}>
-                  <span className="export-icon">📋</span>
-                  <div className="export-info">
-                    <span className="export-title">JSON 数据</span>
-                    <span className="export-desc">完整数据格式，包含元数据</span>
-                  </div>
-                </div>
-                <div className="export-menu-item" onClick={() => handleExport('zip')}>
-                  <span className="export-icon">📦</span>
-                  <div className="export-info">
-                    <span className="export-title">ZIP 压缩包</span>
-                    <span className="export-desc">图片/视频文件 + CSV元数据</span>
-                  </div>
-                </div>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         }
       />
 
-      <FilterPanel>
+      <FilterPanel onReset={() => handleFilterChange(INITIAL_FILTERS)}>
         <FilterSelect
           label="采集任务"
           name="sessionId"
@@ -428,12 +466,27 @@ const DataView = () => {
           options={dataSubtypeOptions}
           disabled={!filters.dataType || filters.dataType === 'all'}
         />
+        <FilterInput
+          label="开始时间"
+          name="startTime"
+          type="datetime-local"
+          value={filters.startTime}
+          onChange={(e) => handleFilterChange({ startTime: e.target.value })}
+        />
+        <FilterInput
+          label="结束时间"
+          name="endTime"
+          type="datetime-local"
+          value={filters.endTime}
+          onChange={(e) => handleFilterChange({ endTime: e.target.value })}
+        />
       </FilterPanel>
 
       <DataTable
         columns={columns}
         data={data}
         loading={loading}
+        querying={querying}
         emptyMessage="暂无数据"
         pagination={{
           total,
@@ -443,6 +496,11 @@ const DataView = () => {
         }}
       />
 
+      <DataUploadDialog
+        isOpen={showUploadDialog}
+        onClose={() => setShowUploadDialog(false)}
+        onUploaded={handleUploaded}
+      />
     </div>
   )
 }

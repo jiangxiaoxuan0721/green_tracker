@@ -18,10 +18,7 @@ const Navbar = () => {
     <nav className="navbar">
       <div className="nav-container">
         <Link to="/" className="nav-logo">
-          <div className="logo-icon">
-            <span className="logo-emoji">🌾</span>
-          </div>
-          <span className="logo-text">空天地智能平台</span>
+          <span className="logo-text">绿意追踪农业管控云服务平台</span>
         </Link>
         <ul className="nav-menu">
           {navItems.map((item) => {

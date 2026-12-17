@@ -275,7 +275,8 @@ h1, h2, h3, h4, h5, h6 {
   margin-top: 2rem;
 }
 
-.btn {
+/* 仅作用于 404 页；此前是全局 .btn，会覆盖全站 Button 组件的 ghost/outline/small 变体 */
+.not-found-container .btn {
   display: inline-block;
   padding: 0.75rem 2rem;
   background-color: var(--primary-color);
@@ -290,7 +291,7 @@ h1, h2, h3, h4, h5, h6 {
   transition: var(--transition-normal);
 }
 
-.btn:hover {
+.not-found-container .btn:hover {
   background-color: var(--primary-light);
   box-shadow: var(--shadow-hover);
   transform: translateY(-1px);

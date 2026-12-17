@@ -27,6 +27,12 @@ META_DB_NAME = os.getenv("META_DB_NAME", "green_tracker_meta")
 TEMPLATE_DB_NAME = os.getenv("TEMPLATE_DB_NAME", "green_tracker_template")
 USER_DB_PREFIX = os.getenv("USER_DB_PREFIX", "green_tracker_user_")
 
+# 管理员账号初始化配置
+ADMIN_BOOTSTRAP = os.getenv("ADMIN_BOOTSTRAP", "true").strip().lower() in ("1", "true", "yes", "on")
+ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "admin")
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "123456")
+ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "")
+
 logger = logging.getLogger(__name__)
 
 
@@ -136,11 +142,25 @@ class DatabaseInitializer:
                         AlgorithmReview.__table__.create(bind=db.bind, checkfirst=True)
                         logger.info("Algorithm_reviews table created successfully")
 
+                    # 迁移：为已存在的 api_keys 表补充 device_ids 列（设备控制权限使用）
+                    if 'api_keys' in existing_tables and inspector:
+                        from sqlalchemy import text as sa_text
+
+                        api_key_columns = {col['name'] for col in inspector.get_columns('api_keys') or []}
+                        if 'device_ids' not in api_key_columns:
+                            logger.info("Migrating api_keys table: adding device_ids column...")
+                            with db.bind.connect() as migration_conn:
+                                migration_conn.execute(sa_text(
+                                    "ALTER TABLE api_keys ADD COLUMN device_ids TEXT DEFAULT '[]'"
+                                ))
+                                migration_conn.commit()
+                            logger.info("Added device_ids column to api_keys table")
+
                     # 检查 users 表是否需要迁移（添加缺失的字段）
                     if 'users' in existing_tables and inspector:
                         users_columns = {col['name'] for col in inspector.get_columns('users') or []}
                         required_columns = {
-                            'userid', 'username', 'email', 'password_hash', 'status',
+                            'userid', 'username', 'email', 'password_hash', 'status', 'role',
                             'subscription_plan', 'storage_quota_gb', 'storage_used_gb',
                             'max_databases', 'settings', 'last_login_at', 'created_at', 'updated_at',
                             'email_verified', 'verification_code', 'verification_code_expires_at'
@@ -160,6 +180,8 @@ class DatabaseInitializer:
                                 # 添加缺失的字段
                                 if 'status' in missing_columns:
                                     cursor.execute("ALTER TABLE users ADD COLUMN status VARCHAR(20) NOT NULL DEFAULT 'active'")
+                                if 'role' in missing_columns:
+                                    cursor.execute("ALTER TABLE users ADD COLUMN role VARCHAR(20) NOT NULL DEFAULT 'user'")
                                 if 'subscription_plan' in missing_columns:
                                     cursor.execute("ALTER TABLE users ADD COLUMN subscription_plan VARCHAR(20) NOT NULL DEFAULT 'basic'")
                                 if 'storage_quota_gb' in missing_columns:
@@ -183,9 +205,29 @@ class DatabaseInitializer:
                                 cursor.execute("CREATE INDEX IF NOT EXISTS ix_users_email ON users(email)")
                                 cursor.execute("CREATE INDEX IF NOT EXISTS ix_users_status ON users(status)")
                                 cursor.execute("CREATE INDEX IF NOT EXISTS ix_users_subscription ON users(subscription_plan)")
+                                cursor.execute("CREATE INDEX IF NOT EXISTS ix_users_role ON users(role)")
 
                                 logger.info("Users table migration completed")
                             conn.close()
+
+                # 4.1 幂等初始化管理员账号（失败不阻断服务启动）
+                if ADMIN_BOOTSTRAP:
+                    try:
+                        from database.db_services.user_service import ensure_admin_user
+
+                        _, action = ensure_admin_user(
+                            db,
+                            username=ADMIN_USERNAME,
+                            password=ADMIN_PASSWORD,
+                            email=ADMIN_EMAIL or None,
+                        )
+                        logger.info(
+                            f"Admin account ready: {ADMIN_USERNAME} ({action})"
+                        )
+                    except Exception as e:
+                        logger.warning(f"Failed to ensure admin account: {e}")
+                else:
+                    logger.info("Admin bootstrap disabled by ADMIN_BOOTSTRAP")
 
                 # 5. 验证表是否创建
                 user_count = db.query(User).count()
@@ -268,7 +310,10 @@ class DatabaseInitializer:
             # 8. 使用 SQLAlchemy 创建所有表（但不检查索引是否存在）
             from database.db_models.user_models import (
                 Field, Device, CollectionSession,
-                RawData, RawDataTag, CropObject, SystemLog
+                RawData, RawDataTag, CropObject, SystemLog,
+                DeviceCommand, DeviceKeyBinding, DataProcessing,
+                AnnotationTagGroup, AnnotationTag, AnnotationJob,
+                AnnotationBundle, Annotation, AiPreprocessTask
             )
             from sqlalchemy import inspect
 
@@ -284,7 +329,18 @@ class DatabaseInitializer:
                 (RawData, 'raw_data'),
                 (RawDataTag, 'raw_data_tags'),
                 (CropObject, 'crop_objects'),
-                (SystemLog, 'system_logs')
+                (SystemLog, 'system_logs'),
+                (DeviceCommand, 'device_commands'),
+                (DeviceKeyBinding, 'device_key_bindings'),
+                # RawData.processing 关联该表，缺表会让「删除采集任务」的级联加载直接失败
+                (DataProcessing, 'data_processing'),
+                # 数据标注模块（标签组/标签/工作/数据包/标注/AI预处理任务）
+                (AnnotationTagGroup, 'annotation_tag_groups'),
+                (AnnotationTag, 'annotation_tags'),
+                (AnnotationJob, 'annotation_jobs'),
+                (AnnotationBundle, 'annotation_bundles'),
+                (Annotation, 'annotations'),
+                (AiPreprocessTask, 'ai_preprocess_tasks')
             ]:
                 if table_name not in existing_tables:
                     try:
@@ -366,6 +422,47 @@ class DatabaseInitializer:
                             from database.db_models.user_models import SystemLog
                             SystemLog.__table__.create(bind=engine, checkfirst=True)
                             logger.info(f"[{db_name}] system_logs table created")
+
+                        # 迁移：为已有用户数据库创建 device_commands 表（设备控制指令）
+                        if 'device_commands' not in existing_tables:
+                            logger.info(f"[{db_name}] Creating device_commands table...")
+                            from database.db_models.user_models import DeviceCommand
+                            DeviceCommand.__table__.create(bind=engine, checkfirst=True)
+                            logger.info(f"[{db_name}] device_commands table created")
+
+                        # 迁移：为已有用户数据库创建 device_key_bindings 表（设备 ↔ 密钥上报关联）
+                        # 缺失时设备签到写关联失败，控制台会一直提示「设备尚未上报所使用的API密钥」
+                        if 'device_key_bindings' not in existing_tables:
+                            logger.info(f"[{db_name}] Creating device_key_bindings table...")
+                            from database.db_models.user_models import DeviceKeyBinding
+                            DeviceKeyBinding.__table__.create(bind=engine, checkfirst=True)
+                            logger.info(f"[{db_name}] device_key_bindings table created")
+
+                        # 迁移：为已有用户数据库创建 data_processing 表（原始数据处理记录）
+                        # 缺失时删除采集任务会因 ORM 级联加载该表而报 UndefinedTable
+                        if 'data_processing' not in existing_tables:
+                            logger.info(f"[{db_name}] Creating data_processing table...")
+                            from database.db_models.user_models import DataProcessing
+                            DataProcessing.__table__.create(bind=engine, checkfirst=True)
+                            logger.info(f"[{db_name}] data_processing table created")
+
+                        # 迁移：为已有用户数据库创建数据标注模块的表
+                        from database.db_models.user_models import (
+                            AnnotationTagGroup, AnnotationTag, AnnotationJob,
+                            AnnotationBundle, Annotation, AiPreprocessTask
+                        )
+                        for table_class, table_name in [
+                            (AnnotationTagGroup, 'annotation_tag_groups'),
+                            (AnnotationTag, 'annotation_tags'),
+                            (AnnotationJob, 'annotation_jobs'),
+                            (AnnotationBundle, 'annotation_bundles'),
+                            (Annotation, 'annotations'),
+                            (AiPreprocessTask, 'ai_preprocess_tasks')
+                        ]:
+                            if table_name not in existing_tables:
+                                logger.info(f"[{db_name}] Creating {table_name} table...")
+                                table_class.__table__.create(bind=engine, checkfirst=True)
+                                logger.info(f"[{db_name}] {table_name} table created")
                     except ProgrammingError as pe:
                         logger.warning(f"[{db_name}] Migration skipped (DB may not exist): {pe}")
                     finally:

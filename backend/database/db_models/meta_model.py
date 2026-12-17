@@ -3,12 +3,16 @@
 这些表存储在 green_tracker 元数据库中
 """
 
-from sqlalchemy import Column, String, Boolean, Integer, DateTime, Text, Index, ForeignKey
+from sqlalchemy import Column, String, Boolean, Integer, DateTime, Text, Index, ForeignKey, Float, UniqueConstraint
 from datetime import datetime
 from sqlalchemy.sql import func
 import uuid
 
 from database.main_db import Base as MetaBase
+
+# 用户角色
+USER_ROLE = "user"
+ADMIN_ROLE = "admin"
 
 
 class UserDatabase(MetaBase):
@@ -79,6 +83,7 @@ class User(MetaBase):
     email = Column(String(100), nullable=True, index=True, comment="邮箱")
     password_hash = Column(String(255), nullable=False, comment="密码哈希（bcrypt）")
     status = Column(String(20), nullable=False, default='active', comment="用户状态：active/suspended/deleted")
+    role = Column(String(20), nullable=False, default=USER_ROLE, index=True, comment="用户角色：user/admin")
     subscription_plan = Column(String(20), nullable=False, default='basic', comment="订阅计划：basic/pro/enterprise")
     storage_quota_gb = Column(Integer, nullable=False, default=10, comment="存储配额（GB）")
     storage_used_gb = Column(Integer, nullable=False, default=0, comment="已用存储（GB）")
@@ -107,7 +112,15 @@ class User(MetaBase):
 class ApiKey(MetaBase):
     """
     API密钥管理表
-    存储用户的数据上传API密钥，支持无网页界面的设备上传数据
+    存储用户签发给远程设备/第三方系统的API密钥，支持无网页界面的设备调用云端接口
+
+    权限（permissions，JSON 数组字符串）：
+    - data_upload    : 上传自身采集的数据
+    - data_read      : 读取云端已存储的数据（只读）
+    - device_control : 控制本密钥绑定的设备（下发指令/回收结果）
+
+    设备绑定（device_ids，JSON 数组字符串）：
+    - 仅在持有 device_control 权限时有意义，限定该密钥可控制的设备范围
     """
     __tablename__ = "api_keys"
 
@@ -116,7 +129,8 @@ class ApiKey(MetaBase):
     key_name = Column(String(100), nullable=False, comment="密钥名称")
     api_key = Column(String(100), nullable=False, unique=True, index=True, comment="API密钥（green-开头）")
     description = Column(Text, nullable=True, comment="密钥描述")
-    permissions = Column(Text, nullable=False, default='["data_upload"]', comment="权限列表（JSON）")
+    permissions = Column(Text, nullable=False, default='["data_upload"]', comment="权限列表（JSON数组字符串）")
+    device_ids = Column(Text, nullable=True, default='[]', comment="设备ID列表（JSON数组字符串）；密钥不与设备绑定，该字段仅作记录，不参与鉴权")
     is_active = Column(Boolean, nullable=False, default=True, comment="是否激活")
     last_used_at = Column(DateTime, nullable=True, comment="最后使用时间")
     usage_count = Column(Integer, nullable=False, default=0, comment="使用次数")
@@ -240,3 +254,46 @@ class AlgorithmReview(MetaBase):
 
     def __repr__(self):
         return f"<AlgorithmReview(id={self.id}, algorithm_id={self.algorithm_id}, rating={self.rating})>"
+
+
+class AlgorithmEdgePackage(MetaBase):
+    """
+    算法边缘部署包表
+    每个「架构 × 精度」组合一条记录（唯一约束），MinIO 对象路径为
+    {algorithm.uuid}/edge/{arch}/{precision}/model.zip。
+
+    契约依据：《契约约定.md》C1/C2 —— arch/precision/format/backend 取值
+    与 manifest 字段一一对应；params_m/top1 等评测字段允许为空，由成员 B
+    打包时填写或后续补传。
+    """
+    __tablename__ = "algorithm_edge_packages"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()), comment="记录ID")
+    algorithm_id = Column(String(36), ForeignKey('algorithms.id', ondelete='CASCADE'), nullable=False, index=True, comment="算法ID")
+    arch = Column(String(50), nullable=False, comment="架构标识，如 resnet50/vit_b16")
+    precision = Column(String(20), nullable=False, comment="精度档位：fp32/fp16/int8")
+    format = Column(String(20), nullable=False, comment="权重格式：onnx/rknn/pth")
+    backend = Column(String(20), nullable=False, comment="推理后端：cpu/npu")
+    object_key = Column(String(500), nullable=False, comment="MinIO 对象路径")
+    file_size = Column(Integer, nullable=False, comment="文件字节数（服务端计算）")
+    sha256 = Column(String(64), nullable=False, comment="SHA-256（服务端对上传内容计算）")
+    params_m = Column(Float, nullable=True, comment="参数量（百万）")
+    flops_g = Column(Float, nullable=True, comment="计算量（GFLOPs）")
+    top1 = Column(Float, nullable=True, comment="测试集 Top-1")
+    macro_f1 = Column(Float, nullable=True, comment="宏平均 F1")
+    latency_ms_ref = Column(Float, nullable=True, comment="参考延迟（毫秒）")
+    classes = Column(Text, nullable=False, comment="类别英文标识 JSON 数组字符串")
+    class_names_zh = Column(Text, nullable=True, comment="中文类名映射 JSON 对象字符串")
+    input = Column(Text, nullable=False, comment="预处理参数 JSON 对象字符串")
+    is_deployed = Column(Boolean, nullable=False, default=False, comment="云端当前部署标记（每算法至多一条为 true）")
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), comment="创建时间")
+
+    __table_args__ = (
+        # 同一算法下同架构同精度只保留一条（覆盖写）
+        UniqueConstraint('algorithm_id', 'arch', 'precision', name='uq_edge_pkg_algo_arch_precision'),
+        Index('idx_edge_packages_algorithm', 'algorithm_id'),
+        {'comment': '算法边缘部署包表'},
+    )
+
+    def __repr__(self):
+        return f"<AlgorithmEdgePackage(id={self.id}, algorithm_id={self.algorithm_id}, arch={self.arch}, precision={self.precision})>"

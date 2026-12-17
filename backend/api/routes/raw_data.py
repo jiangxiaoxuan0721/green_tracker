@@ -16,7 +16,13 @@ import io
 logger = logging.getLogger(__name__)
 from PIL import Image
 
-from ..routes.auth import get_current_user, get_current_user_from_api_key
+from ..routes.auth import (
+    get_current_user,
+    get_current_user_from_api_key,
+    AuthPrincipal,
+    require_data_read,
+    require_data_upload
+)
 
 from database.db_models.meta_model import User
 from database.db_models.user_models import RawData, CollectionSession, Field, Device
@@ -29,6 +35,8 @@ from database.db_services.raw_data_service import (
     get_raw_data_list_for_frontend,
     update_processing_status,
     update_ai_status,
+    merge_file_meta,
+    mark_ai_analyzed,
     get_raw_data_tags,
     add_raw_data_tag,
     get_session_data_types,
@@ -37,11 +45,18 @@ from database.db_services.raw_data_service import (
     get_timeseries_data
 )
 from database.db_services.log_service import create_log
+from database.db_services.raw_data_integrity_service import (
+    collect_integrity_targets,
+    delete_raw_data_records,
+    get_object_keys_by_ids,
+    scan_object_key_integrity
+)
 from ..schemas.raw_data import (
     RawDataRequest,
     RawDataTagRequest,
     ProcessingStatusRequest,
-    AIStatusRequest
+    AIStatusRequest,
+    IntegrityCleanupRequest
 )
 from ..schemas.raw_data_upload import (
     DataType,
@@ -49,6 +64,7 @@ from ..schemas.raw_data_upload import (
     UploadDataRequest,
     UploadFileResponse,
     UploadDataResponse,
+    InferenceReportRequest,
     SUBTYPE_UNIT_MAP
 )
 from storage.storage_manager import get_storage_manager
@@ -126,15 +142,17 @@ async def create_new_raw_data(
 @router.get("/session/{session_id}/data-types", summary="获取会话的数据类型")
 async def get_session_data_types_endpoint(
     session_id: str,
-    data_type: Optional[str] = Query(None, description="数据类型过滤，用于过滤子类型"),
-    user_id: str = Query("3d5e8a9f-1fc1-4374-8afe-1277b4e0b175", description="用户ID")
+    principal: AuthPrincipal = Depends(require_data_read),
+    data_type: Optional[str] = Query(None, description="数据类型过滤，用于过滤子类型")
 ):
     """
     获取指定会话中可用的数据类型和子类型
     用于前端动态生成筛选选项
+
+    认证：JWT（Web）或 X-API-Key（需 data_read 权限）
     """
     # 连接到用户数据库
-    db = get_user_db(user_id)
+    db = principal.open_user_db()
     try:
         result = get_session_data_types(db, session_id, data_type)
         return {"code": 200, "message": "success", "data": result}
@@ -146,15 +164,17 @@ async def get_session_data_types_endpoint(
 
 @router.get("/statistics", summary="获取数据统计信息")
 async def get_raw_data_statistics_endpoint(
+    principal: AuthPrincipal = Depends(require_data_read),
     session_ids: Optional[str] = Query(None, description="会话ID列表，用逗号分隔"),
     data_type: Optional[str] = Query(None, description="数据类型过滤"),
     data_subtype: Optional[str] = Query(None, description="数据子类型过滤"),
     start_time: Optional[str] = Query(None, description="开始时间（ISO格式）"),
-    end_time: Optional[str] = Query(None, description="结束时间（ISO格式）"),
-    user_id: str = Query("3d5e8a9f-1fc1-4374-8afe-1277b4e0b175", description="用户ID")
+    end_time: Optional[str] = Query(None, description="结束时间（ISO格式）")
 ):
     """
     获取原始数据的统计信息，用于数据分析页面
+
+    认证：JWT（Web）或 X-API-Key（需 data_read 权限）
 
     该接口直接在数据库层面进行聚合统计，不需要分页限制，
     返回统计数据而非数据列表，性能更好。
@@ -168,7 +188,7 @@ async def get_raw_data_statistics_endpoint(
     - session_count: 涉及的会话数量
     """
     # 连接到用户数据库
-    db = get_user_db(user_id)
+    db = principal.open_user_db()
     try:
         # 处理会话ID列表
         session_id_list = None
@@ -210,20 +230,22 @@ async def get_raw_data_statistics_endpoint(
 
 @router.get("/timeseries", summary="获取时序数据（折线图）")
 async def get_timeseries_data_endpoint(
+    principal: AuthPrincipal = Depends(require_data_read),
     session_ids: Optional[str] = Query(None, description="会话ID列表，用逗号分隔"),
     data_subtypes: Optional[str] = Query(None, description="数据子类型列表，用逗号分隔，如 temperature,humidity"),
     start_time: Optional[str] = Query(None, description="开始时间（ISO格式）"),
     end_time: Optional[str] = Query(None, description="结束时间（ISO格式）"),
-    limit: int = Query(200, ge=10, le=1000, description="每个子类型最多返回的数据点数"),
-    user_id: str = Query("3d5e8a9f-1fc1-4374-8afe-1277b4e0b175", description="用户ID")
+    limit: int = Query(200, ge=10, le=1000, description="每个子类型最多返回的数据点数")
 ):
     """
     获取时序数据，用于前端折线图展示
 
+    认证：JWT（Web）或 X-API-Key（需 data_read 权限）
+
     按 data_subtype 分组返回时间-数值对，支持按会话、子类型、时间范围过滤。
     专为温度、湿度、CO2、光照等数值型数据的折线图优化。
     """
-    db = get_user_db(user_id)
+    db = principal.open_user_db()
     try:
         session_id_list = None
         if session_ids:
@@ -265,25 +287,42 @@ async def get_timeseries_data_endpoint(
 
 @router.get("/list", summary="获取原始数据列表")
 async def get_raw_data_list(
+    principal: AuthPrincipal = Depends(require_data_read),
     page: int = Query(1, ge=1, description="页码"),
     page_size: int = Query(20, ge=1, le=100, description="每页数量"),
     session_id: Optional[str] = Query(None, description="会话ID过滤"),
     data_type: Optional[str] = Query(None, description="数据类型过滤"),
     data_subtype: Optional[str] = Query(None, description="数据子类型过滤"),
-    user_id: str = Query("3d5e8a9f-1fc1-4374-8afe-1277b4e0b175", description="用户ID")
+    start_time: Optional[str] = Query(None, description="采集开始时间（ISO格式，本地时间无时区）"),
+    end_time: Optional[str] = Query(None, description="采集结束时间（ISO格式，本地时间无时区）")
 ):
     """
     获取原始数据列表
 
+    认证：JWT（Web）或 X-API-Key（需 data_read 权限）
+
     前端列表显示，返回以下字段：
-    - 数据ID
     - 任务名称
-    - 数据类型 (data_type)
+    - 采集时间 / 数据类型 (data_type)
     - 数据值 (data_value) - 图像显示缩略图，数值显示单位
-    - 操作按钮 - 删除和详情
+    - 数据格式 / 质量评分
     """
+    # 与 /statistics 保持同样的时间解析方式：naive datetime 与库内 capture_time 一致
+    parsed_start_time = None
+    parsed_end_time = None
+    if start_time:
+        try:
+            parsed_start_time = datetime.fromisoformat(start_time)
+        except ValueError:
+            pass
+    if end_time:
+        try:
+            parsed_end_time = datetime.fromisoformat(end_time)
+        except ValueError:
+            pass
+
     # 连接到用户数据库
-    db = get_user_db(user_id)
+    db = principal.open_user_db()
     try:
         result = get_raw_data_list_for_frontend(
             db=db,
@@ -291,7 +330,9 @@ async def get_raw_data_list(
             page_size=page_size,
             session_id=session_id,
             data_type=data_type,
-            data_subtype=data_subtype
+            data_subtype=data_subtype,
+            start_time=parsed_start_time,
+            end_time=parsed_end_time
         )
     finally:
         db.close()
@@ -301,10 +342,12 @@ async def get_raw_data_list(
 
 @router.get("/overview", summary="获取概览统计数据")
 async def get_overview_statistics_endpoint(
-    current_user: User = Depends(get_current_user)
+    principal: AuthPrincipal = Depends(require_data_read)
 ):
     """
     获取概览页面的统计数据
+
+    认证：JWT（Web）或 X-API-Key（需 data_read 权限）
 
     返回数据包括：
     - total_devices: 设备总数
@@ -316,23 +359,24 @@ async def get_overview_statistics_endpoint(
     """
     db = None
     try:
-        user_id = str(current_user.userid)
-        print(f"[概览API] 收到请求, user_id={user_id}")
+        print(f"[概览API] 收到请求, 调用方={principal.describe()}")
         
         # 连接到用户数据库
-        db = get_user_db(user_id)
+        db = principal.open_user_db()
         print(f"[概览API] 数据库连接成功")
 
         # 获取概览统计信息
         result = get_overview_statistics(db)
 
-        # 用 MQTT 设备管理器的实时在线数覆盖静态字段
+        # 用真实在线数覆盖静态字段：仅统计本用户的设备，
+        # 与设备列表页/详情的 online 字段同源，保证在线数不会超过设备总数
         try:
-            from mqtt.device_manager import get_device_manager
-            real_online = get_device_manager().get_online_count()
-            result["active_devices"] = real_online
+            from database.db_services.device_service import count_devices_online_status
+            total, online, _ = count_devices_online_status(db)
+            result["total_devices"] = total
+            result["active_devices"] = online
         except Exception:
-            pass  # MQTT 模块未启动时使用静态值
+            pass  # 统计失败时保留 get_overview_statistics 的静态值
 
         print(f"[概览API] 统计结果: total_devices={result.get('total_devices')}, active_devices={result.get('active_devices')}, total_data_records={result.get('total_data_records')}")
 
@@ -361,14 +405,18 @@ async def get_overview_statistics_endpoint(
 
 @router.get("/export", summary="导出原始数据")
 async def export_raw_data(
+    principal: AuthPrincipal = Depends(require_data_read),
     format: str = Query('csv', description="导出格式: csv/json/zip"),
     session_id: Optional[str] = Query(None, description="会话ID过滤"),
     data_type: Optional[str] = Query(None, description="数据类型过滤"),
     data_subtype: Optional[str] = Query(None, description="数据子类型过滤"),
-    user_id: str = Query(..., description="用户ID")
+    start_time: Optional[str] = Query(None, description="采集开始时间（ISO格式）"),
+    end_time: Optional[str] = Query(None, description="采集结束时间（ISO格式）")
 ):
     """
     导出原始数据
+
+    认证：JWT（Web）或 X-API-Key（需 data_read 权限），导出范围固定为调用者名下数据
 
     支持三种格式：
     - csv: 数值数据CSV表格，适合Excel分析
@@ -383,12 +431,12 @@ async def export_raw_data(
     import json
     from typing import Dict, Any, List
 
-    logger.info(f"[导出数据] 开始导出，用户ID: {user_id}, 格式: {format}")
+    logger.info(f"[导出数据] 开始导出，调用方: {principal.describe()}, 格式: {format}")
     logger.info(f"[导出数据] 过滤条件: session_id={session_id}, data_type={data_type}, data_subtype={data_subtype}")
 
     # 连接到用户数据库
     try:
-        db = get_user_db(user_id)
+        db = principal.open_user_db()
         logger.info(f"[导出数据] 数据库连接成功")
     except Exception as e:
         logger.error(f"[导出数据] 数据库连接失败: {str(e)}")
@@ -404,6 +452,16 @@ async def export_raw_data(
             query = query.filter(RawData.data_type == data_type)
         if data_subtype:
             query = query.filter(RawData.data_subtype == data_subtype)
+        if start_time:
+            try:
+                query = query.filter(RawData.capture_time >= datetime.fromisoformat(start_time))
+            except ValueError:
+                pass
+        if end_time:
+            try:
+                query = query.filter(RawData.capture_time <= datetime.fromisoformat(end_time))
+            except ValueError:
+                pass
 
         # 按时间倒序
         query = query.order_by(desc(RawData.capture_time))
@@ -414,7 +472,7 @@ async def export_raw_data(
         # 记录操作日志
         try:
             create_log(db, "info", "data.export",
-                       f"用户 {user_id} 导出数据: {format} 格式, {len(raw_data_list)} 条",
+                       f"{principal.describe()} 导出数据: {format} 格式, {len(raw_data_list)} 条",
                        detail=f"过滤条件: session_id={session_id}, data_type={data_type}, data_subtype={data_subtype}")
         except Exception:
             pass
@@ -723,11 +781,12 @@ async def export_raw_data(
 @router.get("/{raw_data_id}", summary="获取原始数据详情")
 async def get_raw_data_detail(
     raw_data_id: str,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_current_user_db)
+    principal: AuthPrincipal = Depends(require_data_read)
 ):
     """
     获取原始数据详情
+
+    认证：JWT（Web）或 X-API-Key（需 data_read 权限）
 
     返回完整的数据信息，包括：
     - 基本信息：数据ID、采集时间、采集位置
@@ -815,23 +874,110 @@ async def add_tag_to_raw_data(
 @router.get("/{raw_data_id}/tags", summary="获取原始数据标签")
 async def get_tags_for_raw_data(
     raw_data_id: str,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_current_user_db)
+    principal: AuthPrincipal = Depends(require_data_read)
 ):
-    """获取原始数据的所有标签"""
-    tags = get_raw_data_tags(db, raw_data_id)
+    """获取原始数据的所有标签（需 data_read 权限）"""
+    db = principal.open_user_db()
+    try:
+        tags = get_raw_data_tags(db, raw_data_id)
+        return {"code": 200, "message": "success", "data": {"tags": tags}}
+    finally:
+        db.close()
 
-    return {"code": 200, "message": "success", "data": {"tags": tags}}
+
+@router.post("/{raw_data_id}/inference", summary="上报边缘推理结果")
+async def report_inference(
+    raw_data_id: str,
+    request: InferenceReportRequest,
+    principal: AuthPrincipal = Depends(require_data_upload)
+):
+    """
+    接收边缘设备推理结果并落库（契约 C4，任务书 A 任务 5）
+
+    认证：JWT 或 X-API-Key（需 data_upload 权限），与 upload-file 一致。
+
+    处理顺序：
+    1. file_meta 合并写入 inference 键（请求体去掉 image 字段）
+    2. ai_status=completed 且 ai_analyzed_at=当前时间
+    3. 写「病虫害」标签（label_zh 为空回落 label），source=ai
+    4. alert.triggered=true 时额外写一条「告警」标签，source=ai
+    """
+    db = principal.open_user_db()
+    try:
+        raw = get_raw_data_by_id(db, raw_data_id)
+        if not raw:
+            raise HTTPException(status_code=404, detail="原始数据不存在")
+
+        # 1. file_meta 合并 inference（请求体去掉 image）
+        payload = request.model_dump(exclude={"image"})
+        ok = merge_file_meta(db, raw_data_id, {"inference": payload})
+        if not ok:
+            raise HTTPException(status_code=500, detail="写入推理结果失败")
+
+        # 2. AI 状态置完成
+        if not mark_ai_analyzed(db, raw_data_id):
+            raise HTTPException(status_code=500, detail="更新AI状态失败")
+
+        # 3. 病虫害标签（label_zh 为空回落 label）
+        tag_value = request.result.label_zh or request.result.label
+        tag_id = add_raw_data_tag(
+            db=db,
+            raw_data_id=raw_data_id,
+            tag_category="病虫害",
+            tag_value=tag_value,
+            confidence=request.result.confidence,
+            source="ai",
+        )
+        if not tag_id:
+            raise HTTPException(status_code=500, detail="写入AI标签失败")
+
+        # 4. 本地告警触发时补一条告警标签
+        if request.alert and request.alert.triggered:
+            add_raw_data_tag(
+                db=db,
+                raw_data_id=raw_data_id,
+                tag_category="告警",
+                tag_value=tag_value,
+                confidence=request.result.confidence,
+                source="ai",
+            )
+
+        try:
+            create_log(db, "info", "data.inference",
+                       f"{principal.describe()} 上报推理结果: {request.result.label} "
+                       f"({request.model.arch}/{request.model.precision}), 告警={bool(request.alert and request.alert.triggered)}",
+                       related_id=raw_data_id, related_type="raw_data")
+        except Exception:
+            pass
+
+        return {
+            "code": 200,
+            "message": "success",
+            "data": {
+                "raw_data_id": raw_data_id,
+                "tag_id": tag_id,
+                "ai_status": "completed",
+            },
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"[推理上报] 失败: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"推理结果上报失败: {str(e)}")
+    finally:
+        db.close()
 
 
 @router.get("/{raw_data_id}/thumbnail", summary="获取图像缩略图")
 async def get_raw_data_thumbnail(
     raw_data_id: str,
-    user_id: str = Query(..., description="用户ID"),
+    principal: AuthPrincipal = Depends(require_data_read),
     size: int = Query(150, description="缩略图尺寸", ge=50, le=500)
 ):
     """
     获取原始数据的缩略图
+
+    认证：JWT（Web）或 X-API-Key（需 data_read 权限）
     
     特性：
     - 真正的缩略图处理（不是原图压缩）
@@ -861,11 +1007,7 @@ async def get_raw_data_thumbnail(
         if raw_data.get("data_type") != "image":
             raise HTTPException(status_code=400, detail="该数据不是图像类型")
         
-        # 权限检查：验证用户是否有权限访问该数据
-        session_id = raw_data.get("session_id")
-        if session_id:
-            # 这里可以添加更严格的权限检查逻辑
-            pass
+        # 权限检查：数据来自调用者自身的用户库，天然隔离（已由 require_data_read 完成认证）
         
         # 生成缩略图缓存键
         cache_key = f"thumb:{raw_data_id}:{size}:v1"
@@ -1098,9 +1240,7 @@ def generate_thumbnail(image_data: bytes, size: int, original_format: str = 'jpe
 @router.post("/upload-data", summary="上传数字数据")
 async def upload_numeric_data(
     request: UploadDataRequest,
-    x_api_key: Optional[str] = Header(None, description="API密钥（可选）"),
-    authorization: Optional[str] = Header(None, description="JWT令牌（可选）"),
-    meta_db: Session = Depends(get_meta_db)
+    principal: AuthPrincipal = Depends(require_data_upload)
 ):
     """
     上传数字类型数据（环境数据、土壤数据等）
@@ -1108,47 +1248,20 @@ async def upload_numeric_data(
     认证方式（按优先级排序）：
     1. JWT令牌认证（推荐，主要用于Web应用）
        - Header: Authorization: Bearer <jwt_token>
-    2. API密钥认证（备用，用于设备和第三方集成）
+    2. API密钥认证（用于远程设备与第三方集成，密钥须持有 data_upload 权限）
        - Header: X-API-Key: <api_key>
 
     数据值说明：
     - environmental/soil 类型：data_value 为数值字符串
     - 单位通过 data_subtype 推断，不需要单独上传单位字段
     """
+    current_user = principal.user
+
     try:
-        # 认证用户：优先使用JWT令牌，备用API密钥认证
-        current_user = None
-        db: Session | None = None
+        logger.info(f"[上传数据] 认证成功: {principal.describe()}")
 
-        # 优先尝试JWT认证
-        if authorization:
-            try:
-                from fastapi.security import HTTPAuthorizationCredentials
-                if authorization.startswith('Bearer '):
-                    token = authorization[7:]
-                    credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
-                    current_user = await get_current_user(credentials, meta_db)
-                    db = get_current_user_db(current_user)
-                    logger.info(f"[上传数据] JWT认证成功: {current_user.username}")
-                else:
-                    raise HTTPException(status_code=401, detail="无效的Authorization格式")
-            except Exception as e:
-                raise HTTPException(status_code=401, detail=f"JWT认证失败: {str(e)}")
-
-        # 如果没有JWT，尝试API密钥认证
-        elif x_api_key:
-            try:
-                current_user = await get_current_user_from_api_key(x_api_key, meta_db)
-                db = get_current_user_db(current_user)
-                logger.info(f"[上传数据] API密钥认证成功: {current_user.username}")
-            except Exception as e:
-                raise HTTPException(status_code=401, detail=f"API密钥认证失败: {str(e)}")
-
-        else:
-            raise HTTPException(
-                status_code=401,
-                detail="需要认证：请提供JWT令牌（推荐）或API密钥"
-            )
+        # 连接到调用者对应的业务数据库
+        db: Session | None = principal.open_user_db()
 
         # 验证数据类型和子类型的匹配
         if request.data_type == DataType.ENVIRONMENTAL:
@@ -1240,9 +1353,7 @@ async def upload_file_data(
     location_geom: Optional[str] = Form(None, description="位置几何信息（WKT格式）"),
     altitude_m: Optional[float] = Form(None, description="采集高度（米）"),
     heading: Optional[float] = Form(None, description="朝向（度）"),
-    x_api_key: Optional[str] = Header(None, description="API密钥（可选）"),
-    authorization: Optional[str] = Header(None, description="JWT令牌（可选）"),
-    meta_db: Session = Depends(get_meta_db)
+    principal: AuthPrincipal = Depends(require_data_upload)
 ):
     """
     上传文件类型数据（图像、视频等存储在MinIO中的文件）
@@ -1250,7 +1361,7 @@ async def upload_file_data(
     认证方式（按优先级排序）：
     1. JWT令牌认证（推荐，主要用于Web应用）
        - Header: Authorization: Bearer <jwt_token>
-    2. API密钥认证（备用，用于设备和第三方集成）
+    2. API密钥认证（用于远程设备与第三方集成，密钥须持有 data_upload 权限）
        - Header: X-API-Key: <api_key>
 
     支持的数据子类型：
@@ -1261,40 +1372,13 @@ async def upload_file_data(
     - multispectral: 多光谱图像
     - video: 视频文件
     """
+    current_user = principal.user
+
     try:
-        # 认证用户：优先使用JWT令牌，备用API密钥认证
-        current_user = None
-        db: Session | None = None
+        logger.info(f"[上传文件] 认证成功: {principal.describe()}")
 
-        # 优先尝试JWT认证
-        if authorization:
-            try:
-                from fastapi.security import HTTPAuthorizationCredentials
-                if authorization.startswith('Bearer '):
-                    token = authorization[7:]
-                    credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
-                    current_user = await get_current_user(credentials, meta_db)
-                    db = get_current_user_db(current_user)
-                    logger.info(f"[上传文件] JWT认证成功: {current_user.username}")
-                else:
-                    raise HTTPException(status_code=401, detail="无效的Authorization格式")
-            except Exception as e:
-                raise HTTPException(status_code=401, detail=f"JWT认证失败: {str(e)}")
-
-        # 如果没有JWT，尝试API密钥认证
-        elif x_api_key:
-            try:
-                current_user = await get_current_user_from_api_key(x_api_key, meta_db)
-                db = get_current_user_db(current_user)
-                logger.info(f"[上传文件] API密钥认证成功: {current_user.username}")
-            except Exception as e:
-                raise HTTPException(status_code=401, detail=f"API密钥认证失败: {str(e)}")
-
-        else:
-            raise HTTPException(
-                status_code=401,
-                detail="需要认证：请提供JWT令牌（推荐）或API密钥"
-            )
+        # 连接到调用者对应的业务数据库
+        db: Session | None = principal.open_user_db()
 
         # 验证数据子类型（使用统一枚举，仅允许 file 类型的子类型）
         file_subtypes = [
@@ -1347,7 +1431,12 @@ async def upload_file_data(
         unique_filename = f"{uuid.uuid4().hex}_{int(datetime.now().timestamp())}.{data_format}"
 
         # 上传文件到MinIO (路径规范: user_{userid}/data/session_{session_id}/)
-        storage_manager = get_storage_manager()
+        try:
+            storage_manager = get_storage_manager()
+        except Exception as e:
+            logger.error(f"[上传文件] 对象存储不可用: {str(e)}")
+            raise HTTPException(status_code=503, detail=f"对象存储服务不可用: {str(e)}")
+
         upload_result = storage_manager.upload_bytes(
             user_id=str(current_user.userid),
             data=file_data,
@@ -1357,7 +1446,7 @@ async def upload_file_data(
         )
 
         if not upload_result['success']:
-            raise HTTPException(status_code=500, detail=f"文件上传失败: {upload_result['message']}")
+            raise HTTPException(status_code=503, detail=f"文件写入对象存储失败: {upload_result['message']}")
 
         # 计算文件校验和
         checksum = None
@@ -1388,7 +1477,7 @@ async def upload_file_data(
             },
             acquisition_meta={
                 "upload_time": datetime.now().isoformat(),
-                "upload_method": "api" if x_api_key else "web"
+                "upload_method": principal.auth_method
             },
             quality_score=1.0,
             checksum=checksum,
@@ -1435,4 +1524,128 @@ async def upload_file_data(
     finally:
         if db is not None:
             db.close()
+
+
+def _load_user_storage_snapshot(user_id: str):
+    """
+    取该用户的对象存储句柄，以及该用户前缀下的全部对象路径
+
+    返回 `(storage, object_keys)`：调用方既要用路径集合做存在性比对，
+    也要用同一个句柄做后续的批量删除。
+    """
+    storage = get_storage_manager()
+    prefix = f"user_{user_id}/"
+    return storage, set(storage.list_object_keys(prefix))
+
+
+@router.get("/integrity/object-keys", summary="巡检原始数据与对象存储的一致性")
+async def check_object_key_integrity(
+    sample_limit: int = Query(20, ge=1, le=200, description="报告中返回的问题样例条数"),
+    scan_limit: int = Query(5000, ge=1, le=50000, description="最多扫描多少条记录"),
+    current_user: User = Depends(get_current_user)
+):
+    """
+    检查「库里有 object_key、但 MinIO 里没有对应对象」的悬空记录
+
+    典型来源：早期上传使用 user_{id}/raw/images/ 路径，后期统一为
+    user_{id}/data/session_{sid}/，旧路径文件清理后库里的记录就成了悬空记录，
+    前端表现为图片打不开。
+
+    报告字段：
+    - orphan_rows：会话已不存在的孤儿记录（可直接清理）
+    - missing_in_session：会话仍在但文件缺失（需人工确认）
+    - truncated：为 true 表示被 scan_limit 截断，计数只是已扫描部分的统计
+    """
+    db = get_user_db(str(current_user.userid))
+    try:
+        try:
+            storage, object_keys = _load_user_storage_snapshot(str(current_user.userid))
+        except Exception as e:
+            raise HTTPException(status_code=503, detail=f"无法访问对象存储: {str(e)}")
+
+        report = scan_object_key_integrity(
+            db, object_keys, sample_limit=sample_limit, scan_limit=scan_limit
+        )
+        report["bucket"] = storage.BUCKET_NAME
+        report["objects_in_bucket"] = len(object_keys)
+        return report
+    finally:
+        db.close()
+
+
+@router.post("/integrity/object-keys/cleanup", summary="清理悬空的原始数据记录")
+async def cleanup_object_key_integrity(
+    payload: IntegrityCleanupRequest,
+    current_user: User = Depends(get_current_user)
+):
+    """
+    清理体检发现的问题记录
+
+    - 默认只清理「会话已不存在」的孤儿记录：界面上看不到，其文件也无引用，
+      文件若仍在对象存储中会一并删除
+    - include_missing_in_session=true 时才清理「会话仍在但对象缺失」的记录
+    - dry_run=true（默认）只返回将要删除的内容，不实际删除
+    """
+    db = get_user_db(str(current_user.userid))
+    try:
+        try:
+            storage, object_keys = _load_user_storage_snapshot(str(current_user.userid))
+        except Exception as e:
+            raise HTTPException(status_code=503, detail=f"无法访问对象存储: {str(e)}")
+
+        targets = collect_integrity_targets(
+            db,
+            object_keys,
+            include_missing_in_session=payload.include_missing_in_session,
+            limit=payload.limit
+        )
+        target_ids = [item["id"] for item in targets]
+
+        # 孤儿记录里仍存在的对象：文件已无人引用，随记录一起清掉
+        stale_object_keys = [
+            key for key in get_object_keys_by_ids(db, target_ids)
+            if key in object_keys
+        ]
+
+        if payload.dry_run:
+            return {
+                "dry_run": True,
+                "deleted_rows": 0,
+                "deleted_objects": 0,
+                "candidate_rows": len(target_ids),
+                "candidate_objects": len(stale_object_keys),
+                "samples": targets[:20],
+                "sample_objects": stale_object_keys[:20]
+            }
+
+        deleted_rows = delete_raw_data_records(db, target_ids)
+
+        deleted_objects = 0
+        if stale_object_keys:
+            result = storage.delete_objects(stale_object_keys)
+            deleted_objects = result.get("deleted", 0) or 0
+
+        try:
+            create_log(db, "warning", "data.integrity_cleanup",
+                       f"用户 {current_user.username} 清理悬空数据记录 {deleted_rows} 条、对象 {deleted_objects} 个",
+                       related_type="raw_data")
+        except Exception:
+            pass
+
+        return {
+            "dry_run": False,
+            "deleted_rows": deleted_rows,
+            "deleted_objects": deleted_objects,
+            "candidate_rows": len(target_ids),
+            "candidate_objects": len(stale_object_keys),
+            "samples": targets[:20]
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        db.rollback()
+        logger.error(f"[悬空数据清理] 失败: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"清理悬空数据失败: {str(e)}")
+    finally:
+        db.close()
 

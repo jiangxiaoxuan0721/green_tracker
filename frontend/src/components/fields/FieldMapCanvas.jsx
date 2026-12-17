@@ -29,6 +29,8 @@ const FieldMapCanvas = forwardRef(function FieldMapCanvas(
   const clusterMapRef = useRef(new Map())
   const draftRef = useRef(null)
   const hoverIdRef = useRef(null)
+  /** 上一次地址搜索定位留下的标记，下一次定位时移除 */
+  const locateMarkerRef = useRef(null)
   /** startDraw 的 pending resolve，cancelDraw 时必须 resolve(null) */
   const drawResolveRef = useRef(null)
 
@@ -312,6 +314,32 @@ const FieldMapCanvas = forwardRef(function FieldMapCanvas(
       mapRef.current?.setZoomAndCenter(DEFAULT_ZOOM, DEFAULT_CENTER)
     },
 
+    /**
+     * 地址搜索定位：把视角移动到目标点并放置一个定位标记。
+     * 入参 [lng, lat] 为 WGS84（R18），连续定位时自动清除上一个标记。
+     */
+    locateTo: (lngLat, zoom = 16) => {
+      const map = mapRef.current
+      if (!map || !lngLat) return
+      const AMap = window.AMap
+      const [lng, lat] = toDisplay(lngLat)
+      if (locateMarkerRef.current) {
+        map.remove(locateMarkerRef.current)
+        locateMarkerRef.current = null
+      }
+      const marker = new AMap.Marker({
+        position: new AMap.LngLat(lng, lat),
+        content: '<div class="map-locate-pin" />',
+        // content 尺寸 18x18，offset 使标记圆心对准目标点
+        offset: new AMap.Pixel(-9, -9),
+        bubble: false,
+        zIndex: 300,
+      })
+      map.add(marker)
+      locateMarkerRef.current = marker
+      map.setZoomAndCenter(zoom, [lng, lat])
+    },
+
     /** 容器 CSS 尺寸变化后重算画布（AMap 不会自动跟随容器尺寸） */
     resize: () => {
       mapRef.current?.resize()
@@ -335,6 +363,7 @@ const FieldMapCanvas = forwardRef(function FieldMapCanvas(
       polygonMapRef.current.clear()
       clusterMapRef.current.clear()
       clusterDataRef.current.clear()
+      locateMarkerRef.current = null
     },
     []
   )

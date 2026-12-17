@@ -42,8 +42,10 @@ const loadAMap = (): Promise<void> => {
     }
     configureSecurity()
     const script = document.createElement('script')
-    // MouseTool 供地图绘制使用；ToolBar/Scale 为底图控件
-    script.src = `https://webapi.amap.com/maps?v=2.0&key=${AMapKey}&plugin=AMap.ToolBar,AMap.Scale,AMap.MouseTool`
+    // MouseTool 供地图绘制使用；ToolBar/Scale 为底图控件；
+    // AutoComplete 供地址搜索使用 —— 注意 2.0 的插件名是 AutoComplete（小写 c），
+    // 旧名 Autocomplete 会被 2.0 服务端拒绝下发（HTTP 200 + 空响应体）
+    script.src = `https://webapi.amap.com/maps?v=2.0&key=${AMapKey}&plugin=AMap.ToolBar,AMap.Scale,AMap.MouseTool,AMap.AutoComplete`
     script.async = true
     script.onload = () => resolve()
     script.onerror = () => reject(new Error('高德地图 SDK 加载失败'))

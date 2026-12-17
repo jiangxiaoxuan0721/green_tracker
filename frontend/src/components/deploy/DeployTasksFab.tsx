@@ -74,7 +74,9 @@ export const DeployTasksFab = () => {
         <span>
           {runningCount > 0
             ? `构建任务 (${runningCount} 进行中)`
-            : '构建任务 (全部已完成)'}
+            : hasFailure
+              ? '构建任务 (存在失败任务)'
+              : '构建任务 (全部已完成)'}
         </span>
         {runningCount > 0
           ? <span className={styles.spinner} aria-hidden />
@@ -150,6 +152,9 @@ const DeployTaskRow = ({ task, onClose }: { task: DeployTask; onClose: () => voi
           </button>
         )}
       </div>
+      {task.error && (
+        <div className={styles.rowError} role="alert">{task.error}</div>
+      )}
       {task.status === 'uploading' && (
         <div
           className={styles.rowProgress}

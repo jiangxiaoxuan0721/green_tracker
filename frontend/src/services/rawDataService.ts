@@ -45,6 +45,8 @@ export interface RawDataListParams {
   session_id?: string;
   data_type?: string;
   data_subtype?: string;
+  start_time?: string;
+  end_time?: string;
 }
 
 export interface RawDataStatisticsParams {
@@ -332,6 +334,8 @@ export const rawDataService = {
     session_id?: string;
     data_type?: string;
     data_subtype?: string;
+    start_time?: string;
+    end_time?: string;
   }) {
     console.log('[前端RawDataService] 发送导出原始数据请求');
     console.log('[前端RawDataService] 导出参数:', params);

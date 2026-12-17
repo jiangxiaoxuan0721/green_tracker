@@ -47,8 +47,10 @@
 
 - `VITE_AMAP_KEY` - 高德地图 Web JS API Key（地块地图功能必需）
 - `VITE_AMAP_SERVICE_KEY` - 高德地图 Web服务 API Key（搜索功能必需）
+- `VITE_AMAP_SECURITY_CODE` - 高德安全密钥（jscode），与 `VITE_AMAP_KEY` 在同一应用下配对获取。
+  JSAPI 2.0 的搜索/地理编码等服务插件必需；不配置时地图可显示，但地址搜索会报 INVALID_USER_SCODE
 
-> 申请地址: https://console.amap.com/dev/key/app
+> 申请地址: https://console.amap.com/dev/key/app （对应 Key 右侧「安全密钥」列）
 
 ### 后端API配置
 
@@ -59,6 +61,19 @@
 - `SECRET_KEY` - JWT密钥（生产环境请使用强随机密钥）
 - `JWT_ALGORITHM` - JWT算法，默认为 HS256
 - `JWT_EXPIRE_MINUTES` - JWT过期时间（分钟），默认为 30
+
+### 管理员账号配置
+
+- `ADMIN_BOOTSTRAP` - 是否在启动时初始化管理员账号，默认为 `true`
+- `ADMIN_USERNAME` - 管理员用户名，默认为 `admin`
+- `ADMIN_PASSWORD` - 管理员初始密码，默认为 `123456`；仅新建账号时生效，生产环境务必修改
+- `ADMIN_EMAIL` - 管理员邮箱，默认为空
+
+同名用户已存在时只提升为 `admin` 角色，不会覆盖其原有密码。也可手动执行：
+
+```bash
+cd backend && python database/migrations/20261209_add_user_role.py
+```
 
 ### 数据库配置
 
@@ -160,7 +175,7 @@
 - `SMTP_PORT` - SMTP 端口，默认为 465（SSL）
 - `SMTP_USER` - SMTP 账号（QQ邮箱需使用授权码）
 - `SMTP_PASSWORD` - SMTP 密码/授权码
-- `SMTP_FROM_NAME` - 发件人显示名称，默认为 "Green Tracker"
+- `SMTP_FROM_NAME` - 发件人显示名称，默认为 "绿意追踪农业管控云服务平台"
 
 ### MinIO 前端配置
 
@@ -183,8 +198,8 @@
 
 ## 开发环境注意事项
 
-1. 开发环境中的默认凭据（`VITE_DEFAULT_USERNAME` 和 `VITE_DEFAULT_PASSWORD`）仅用于测试
-2. 生产环境请使用强随机密钥替换 `SECRET_KEY`
+1. 开发环境中的默认凭据（`VITE_DEFAULT_USERNAME` 和 `VITE_DEFAULT_PASSWORD`）仅用于测试，前端未读取；后端管理员账号由 `ADMIN_USERNAME` / `ADMIN_PASSWORD` 控制
+2. 生产环境请使用强随机密钥替换 `SECRET_KEY`，并修改 `ADMIN_PASSWORD`
 3. 生产环境请根据实际网络安全需求配置 `CORS_ORIGINS`
 
 ## 生产环境部署

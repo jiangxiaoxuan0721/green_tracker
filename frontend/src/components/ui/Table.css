@@ -15,7 +15,7 @@
 .table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.8125rem;
+  font-size: 0.9375rem;
 }
 
 .table thead {
@@ -24,18 +24,22 @@
 }
 
 .table th {
-  padding: var(--spacing-xs) var(--spacing-sm);
+  padding: 10px 12px;
   text-align: left;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--text-primary);
   white-space: nowrap;
   letter-spacing: 0.01em;
+  vertical-align: middle;
 }
 
 .table td {
-  padding: var(--spacing-xs) var(--spacing-sm);
+  padding: 10px 12px;
   border-bottom: 1px solid var(--border-light);
   color: var(--text-secondary);
+  vertical-align: top;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .table .btn + .btn {
@@ -65,7 +69,7 @@
   align-items: center;
   justify-content: center;
   padding: var(--spacing-xl);
-  min-height: 200px;
+  min-height: 160px;
   gap: var(--spacing-sm);
 }
 

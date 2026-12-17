@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
 from datetime import datetime
 from enum import Enum
 
@@ -143,6 +143,43 @@ class UploadFileResponse(BaseModel):
     }
 
 
+# ===== 边缘推理上报（契约 C4）子模型 =====
+
+class InferenceModelInfo(BaseModel):
+    """产生推理结果的模型信息"""
+    arch: str = Field(..., description="架构标识，如 vit_b16")
+    precision: str = Field(..., description="精度档位，如 int8")
+    format: Optional[str] = Field(None, description="权重格式 onnx/rknn/pth")
+    backend: Optional[str] = Field(None, description="推理后端 cpu/npu")
+
+
+class InferenceTopKItem(BaseModel):
+    """Top-K 预测项"""
+    label: str = Field(..., description="类别英文标识")
+    confidence: float = Field(..., description="置信度")
+
+
+class InferenceResult(BaseModel):
+    """推理结果主体"""
+    label: str = Field(..., description="预测类别英文标识")
+    label_zh: Optional[str] = Field(None, description="预测类别中文名，空时上报端回落用 label")
+    confidence: float = Field(..., description="置信度")
+    top3: Optional[List[InferenceTopKItem]] = Field(None, description="Top-3 预测")
+
+
+class InferenceMetrics(BaseModel):
+    """推理耗时/资源指标"""
+    preprocess_ms: Optional[float] = Field(None, description="预处理耗时（毫秒）")
+    inference_ms: Optional[float] = Field(None, description="推理耗时（毫秒）")
+    peak_rss_mb: Optional[float] = Field(None, description="峰值内存（MB）")
+
+
+class InferenceAlert(BaseModel):
+    """本地告警判定"""
+    triggered: bool = Field(..., description="是否触发本地告警")
+    threshold: Optional[float] = Field(None, description="告警置信度阈值")
+
+
 class UploadDataResponse(BaseModel):
     """数字数据上传响应模型"""
     data_id: str = Field(..., description="数据ID")
@@ -165,11 +202,27 @@ class UploadDataResponse(BaseModel):
     }
 
 
+class InferenceReportRequest(BaseModel):
+    """
+    边缘推理结果上报请求（契约 C4，任务书 A 任务 5）
+
+    设备端本地推理完成后，经 POST /api/raw-data/{raw_data_id}/inference 上报。
+    落库行为见 raw_data.py：file_meta 合并 inference 键 + AI 标签 + 状态置 completed。
+    """
+    image: str = Field(..., description="图片文件名（仅记录，不参与落库字段）")
+    model: InferenceModelInfo
+    result: InferenceResult
+    metrics: Optional[InferenceMetrics] = None
+    alert: Optional[InferenceAlert] = None
+    inferred_at: Optional[str] = Field(None, description="推理完成时间 ISO 8601")
+
+
 __all__ = [
     "DataType",
     "DataSubType",
     "DataUnit",
     "UploadDataRequest",
     "UploadFileResponse",
-    "UploadDataResponse"
+    "UploadDataResponse",
+    "InferenceReportRequest"
 ]
