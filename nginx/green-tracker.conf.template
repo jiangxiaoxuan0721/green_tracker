@@ -119,6 +119,13 @@ server {
         proxy_send_timeout  600s;
         proxy_connect_timeout 10s;
 
+        # 大文件上传（算法包最大 1GB）：HTTP/2 且 proxy_request_buffering off 时，
+        # Nginx 请求体接收窗口受 client_body_buffer_size 约束（默认仅 8k/16k），
+        # 高延迟链路上会耗尽窗口、上传速度骤降甚至长时间无进展；默认
+        # client_body_timeout 60s 会在无数据 60s 后直接返回 408 截断上传。
+        client_body_buffer_size 1m;
+        client_body_timeout 600s;
+
         # 透传分块上传（MinIO / 大文件上传必需）+ NDJSON 流式响应
         proxy_request_buffering off;
         proxy_buffering off;

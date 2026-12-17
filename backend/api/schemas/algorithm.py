@@ -82,6 +82,22 @@ class AlgorithmUploadResponse(BaseModel):
     stream_url: Optional[str] = None
 
 
+class AlgorithmUploadCompleteRequest(BaseModel):
+    """分片上传完成请求（合并分片、写对象存储并创建算法记录）"""
+    upload_id: str
+    filename: str
+    total_chunks: int
+    total_size: int
+    name: str
+    description: Optional[str] = None
+    category: Optional[str] = None
+    tags: Optional[List[str]] = None
+    version: str = "1.0.0"
+    framework: Optional[str] = None
+    input_type: Optional[str] = "image"
+    output_type: Optional[str] = "json"
+
+
 class ReviewCreate(BaseModel):
     """评论创建请求"""
     rating: int
