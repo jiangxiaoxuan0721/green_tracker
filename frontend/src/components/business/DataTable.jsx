@@ -16,16 +16,19 @@ const DataTable = ({
 }) => {
   // querying 为「筛选条件已变更、结果尚未返回」的中间态，用于和真正的空数据区分
   const isLoading = loading || querying
+  const totalPages = pagination
+    ? Math.max(1, Math.ceil(pagination.total / pagination.pageSize))
+    : 1
 
   return (
     <div className={`data-table ${querying ? 'is-querying' : ''} ${className}`.trim()}>
-      <div className="data-table-header">
-        {onRefresh && (
+      {onRefresh && (
+        <div className="data-table-header">
           <Button size="small" variant="outline" onClick={onRefresh}>
             刷新
           </Button>
-        )}
-      </div>
+        </div>
+      )}
       <Table
         columns={columns}
         data={data}
@@ -39,7 +42,6 @@ const DataTable = ({
       {pagination && (
         <div className="data-table-footer">
           <div className="data-table-pagination">
-            <span>共 {pagination.total} 条记录</span>
             <div className="pagination-controls">
               <Button
                 size="small"
@@ -50,13 +52,13 @@ const DataTable = ({
                 上一页
               </Button>
               <span className="pagination-info">
-                第 {pagination.currentPage} / {Math.ceil(pagination.total / pagination.pageSize)} 页
+                第 {pagination.currentPage} / {totalPages} 页
               </span>
               <Button
                 size="small"
                 variant="ghost"
                 onClick={() => pagination.onPageChange(pagination.currentPage + 1)}
-                disabled={pagination.currentPage >= Math.ceil(pagination.total / pagination.pageSize)}
+                disabled={pagination.currentPage >= totalPages}
               >
                 下一页
               </Button>

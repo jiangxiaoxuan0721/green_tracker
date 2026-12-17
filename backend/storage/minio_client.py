@@ -210,6 +210,52 @@ class MinioClient:
             logger.warning(f"stat_object 失败 {bucket}/{object_name}: {e}")
             return None
 
+    def list_object_sizes(self, bucket: str, prefix: str = "") -> list[dict]:
+        """
+        列举桶内对象的名称与字节数（只读，用于管理员用量统计）。
+
+        Args:
+            bucket: 桶名
+            prefix: 对象名前缀，如 user_{user_id}/ 或 {algorithm_uuid}/
+
+        Returns:
+            [{"name": str, "size": int}, ...]；桶不存在或查询失败时返回空列表
+        """
+        try:
+            objects = self._client.list_objects(bucket, prefix=prefix or None, recursive=True)
+            return [
+                {
+                    "name": obj.object_name,
+                    "size": int(obj.size or 0),
+                }
+                for obj in objects
+                if getattr(obj, "object_name", None)
+            ]
+        except Exception as e:
+            logger.warning(f"列举对象失败 {bucket}/{prefix}: {e}")
+            return []
+
+    def remove_objects(self, bucket: str, object_names: list[str]) -> list[str]:
+        """批量删除对象，返回删除失败项；全部成功时返回空列表。"""
+        names = [name for name in (object_names or []) if name]
+        if not names:
+            return []
+        try:
+            from minio.deleteobjects import DeleteObject
+
+            errors = list(
+                self._client.remove_objects(
+                    bucket, [DeleteObject(name) for name in names]
+                )
+            )
+            failed = [f"{err.name}: {err}" for err in errors]
+            if failed:
+                logger.warning(f"批量删除对象存在失败项 {bucket}: {failed}")
+            return failed
+        except Exception as e:
+            logger.warning(f"批量删除对象失败 {bucket}: {e}")
+            return [str(e)]
+
 
 # 全局单例
 _minio_client: Optional["MinioClient"] = None

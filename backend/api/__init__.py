@@ -13,9 +13,12 @@ from .routes import (
     raw_data_router,
     api_key_router,
     admin_database_router,
+    admin_platform_router,
     algorithm_router,
+    algorithm_edge_router,
     log_router,
     device_command_router,
+    annotation_router,
 )
 
 # MQTT 模块路由
@@ -79,8 +82,11 @@ __all__ = [
     "raw_data_router",
     "api_key_router",
     "admin_database_router",
+    "admin_platform_router",
     "algorithm_router",
+    "algorithm_edge_router",
     "device_command_router",
+    "annotation_router",
     "mqtt_router",
     # Schemas - Auth
     "UserRegister",

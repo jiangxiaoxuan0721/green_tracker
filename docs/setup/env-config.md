@@ -62,6 +62,19 @@
 - `JWT_ALGORITHM` - JWT算法，默认为 HS256
 - `JWT_EXPIRE_MINUTES` - JWT过期时间（分钟），默认为 30
 
+### 管理员账号配置
+
+- `ADMIN_BOOTSTRAP` - 是否在启动时初始化管理员账号，默认为 `true`
+- `ADMIN_USERNAME` - 管理员用户名，默认为 `admin`
+- `ADMIN_PASSWORD` - 管理员初始密码，默认为 `123456`；仅新建账号时生效，生产环境务必修改
+- `ADMIN_EMAIL` - 管理员邮箱，默认为空
+
+同名用户已存在时只提升为 `admin` 角色，不会覆盖其原有密码。也可手动执行：
+
+```bash
+cd backend && python database/migrations/20261209_add_user_role.py
+```
+
 ### 数据库配置
 
 系统采用多数据库架构（元数据库 + 用户模板库 + 用户独立数据库）：
@@ -185,8 +198,8 @@
 
 ## 开发环境注意事项
 
-1. 开发环境中的默认凭据（`VITE_DEFAULT_USERNAME` 和 `VITE_DEFAULT_PASSWORD`）仅用于测试
-2. 生产环境请使用强随机密钥替换 `SECRET_KEY`
+1. 开发环境中的默认凭据（`VITE_DEFAULT_USERNAME` 和 `VITE_DEFAULT_PASSWORD`）仅用于测试，前端未读取；后端管理员账号由 `ADMIN_USERNAME` / `ADMIN_PASSWORD` 控制
+2. 生产环境请使用强随机密钥替换 `SECRET_KEY`，并修改 `ADMIN_PASSWORD`
 3. 生产环境请根据实际网络安全需求配置 `CORS_ORIGINS`
 
 ## 生产环境部署

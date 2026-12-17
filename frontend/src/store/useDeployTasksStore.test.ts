@@ -94,6 +94,47 @@ describe('useDeployTasksStore', () => {
     expect(t.error).toBe('上传已取消')
   })
 
+  it('upload chunks a File and finalizes via /upload/complete', async () => {
+    const calls: { url: string; data: any }[] = []
+    ;(axios as any).post = vi.fn((url: string, data: any) => {
+      calls.push({ url, data })
+      if (url === '/api/algorithms/upload/complete') {
+        return Promise.resolve({ data: { task_id: 'bt1', algorithm: { id: 9, name: '分片算法' } } })
+      }
+      return Promise.resolve({ data: { ok: true } })
+    })
+    const file = new File([new Uint8Array(4 * 1024 * 1024 + 10)], 'big.zip', { type: 'application/zip' })
+    const fd = new FormData()
+    fd.append('file', file)
+    fd.append('name', '分片算法')
+    fd.append('tags', '["a","b"]')
+    fd.append('version', '2.0.0')
+    fd.append('framework', 'onnx')
+    const taskId = useDeployTasksStore.getState().upload(fd, '分片算法', {})
+    for (let i = 0; i < 50; i += 1) {
+      await new Promise((r) => setTimeout(r, 1))
+      if (useDeployTasksStore.getState().tasks[taskId]?.status === 'building') break
+    }
+    const chunkCalls = calls.filter((c) => c.url === '/api/algorithms/upload/chunk')
+    expect(chunkCalls).toHaveLength(2)
+    expect(chunkCalls[0].data.get('chunk_index')).toBe('0')
+    expect(chunkCalls[0].data.get('total_chunks')).toBe('2')
+    expect(chunkCalls[0].data.get('total_size')).toBe(String(file.size))
+    expect(chunkCalls[1].data.get('chunk_index')).toBe('1')
+    const complete = calls.find((c) => c.url === '/api/algorithms/upload/complete')
+    expect(complete?.data).toMatchObject({
+      total_chunks: 2,
+      total_size: file.size,
+      name: '分片算法',
+      tags: ['a', 'b'],
+      version: '2.0.0',
+      framework: 'onnx',
+    })
+    const t = useDeployTasksStore.getState().tasks[taskId]
+    expect(t.status).toBe('building')
+    expect(t.backendTaskId).toBe('bt1')
+  })
+
   it('upload missing task_id from backend marks task failed', async () => {
     (axios as any).post.mockResolvedValueOnce({ data: {} })
     const taskId = useDeployTasksStore.getState().upload(new FormData(), 'algo', {})

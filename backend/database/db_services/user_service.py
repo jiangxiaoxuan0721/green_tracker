@@ -1,6 +1,6 @@
-from sqlalchemy import Column
+from sqlalchemy import Column, or_
 from sqlalchemy.orm import Session
-from database.db_models.meta_model import User
+from database.db_models.meta_model import User, USER_ROLE, ADMIN_ROLE
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -210,6 +210,11 @@ def get_user_by_email(db: Session, email: str) -> Optional[User]:
     return users[0]
 
 
+def build_pending_username(email: str) -> str:
+    """生成邮箱验证码流程使用的临时用户名。"""
+    return f"pending_{email.replace('@', '_at_').replace('.', '_')}"
+
+
 def save_verification_code(db: Session, email: str, code: str) -> bool:
     """
     为用户保存验证码（优先更新已存在的用户，否则创建临时记录）
@@ -230,7 +235,7 @@ def save_verification_code(db: Session, email: str, code: str) -> bool:
         # 邮箱未注册时，创建临时用户记录用于存储验证码
         temp_user = User(
             userid=str(uuid.uuid4()),
-            username=f"pending_{email.replace('@', '_at_').replace('.', '_')}",
+            username=build_pending_username(email),
             email=email,
             password_hash="pending",
             email_verified=False,
@@ -271,6 +276,35 @@ def verify_and_clear_code(db: Session, email: str, code: str) -> bool:
     return True
 
 
+def cleanup_pending_user(db: Session, email: str) -> int:
+    """
+    清理邮箱验证码流程产生的临时用户。
+
+    只删除与邮箱匹配、未验证、密码仍为 pending 占位符，且验证码已清空或已过期的记录，
+    避免误删正常用户或仍在进行中的验证码流程。
+
+    Returns:
+        int: 删除的记录数
+    """
+    now = datetime.now(timezone.utc)
+    pending_users = db.query(User).filter(
+        User.email == email,
+        User.username == build_pending_username(email),
+        User.email_verified.is_(False),
+        User.password_hash == "pending",
+        or_(
+            User.verification_code.is_(None),
+            User.verification_code_expires_at <= now,
+        ),
+    ).all()
+
+    for user in pending_users:
+        db.delete(user)
+    if pending_users:
+        db.commit()
+    return len(pending_users)
+
+
 def reset_password(db: Session, email: str, code: str, new_password_hash: str) -> Optional[User]:
     """
     通过邮箱验证码重置密码
@@ -302,3 +336,71 @@ def reset_password(db: Session, email: str, code: str, new_password_hash: str) -
     db.commit()
     db.refresh(user)
     return user
+
+
+def is_admin(user: Optional[User]) -> bool:
+    """判断用户是否为管理员（旧库无 role 字段时按普通用户处理）"""
+    return bool(user and getattr(user, "role", USER_ROLE) == ADMIN_ROLE)
+
+
+def ensure_admin_user(
+    db: Session,
+    username: str,
+    password: str,
+    email: Optional[str] = None,
+) -> tuple[User, str]:
+    """
+    幂等初始化管理员账号
+
+    Args:
+        db: 元数据库会话
+        username: 管理员用户名
+        password: 初始密码（仅新建账号时使用）
+        email: 管理员邮箱
+
+    Returns:
+        (user, action)，action 为 created / promoted / unchanged
+
+    注意：
+        同名用户已存在时只提升角色，不覆盖已有密码，避免误改用户凭据。
+    """
+    user = db.query(User).filter(User.username == username).first()
+
+    if user:
+        if getattr(user, "role", USER_ROLE) != ADMIN_ROLE:
+            user.role = ADMIN_ROLE
+            if email and not user.email:
+                user.email = email
+            db.commit()
+            db.refresh(user)
+            return user, "promoted"
+        return user, "unchanged"
+
+    from passlib.context import CryptContext
+
+    pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+    new_user = User(
+        userid=str(uuid.uuid4()),
+        username=username,
+        email=email,
+        password_hash=pwd_context.hash(password),
+        role=ADMIN_ROLE,
+        status="active",
+        subscription_plan="enterprise",
+        storage_quota_gb=100,
+        max_databases=10,
+        email_verified=True,
+    )
+    db.add(new_user)
+    db.commit()
+    db.refresh(new_user)
+
+    try:
+        from database.create_user_database import create_user_database
+
+        create_user_database(new_user.userid)
+    except Exception as e:
+        # 管理员库创建失败不阻断账号创建，后续可用管理接口补建
+        print(f"[后端UserService] 管理员数据库创建失败: {e}")
+
+    return new_user, "created"

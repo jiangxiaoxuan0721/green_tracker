@@ -5,6 +5,7 @@ import { authService } from '@/services/authService';
 interface User {
   id: string;
   token: string;
+  role: string;
 }
 
 // 定义认证上下文类型
@@ -14,9 +15,10 @@ interface AuthContextType {
   authenticating: boolean;
   error: string | null;
   isAuthenticated: boolean;
-  login: (username: string, password: string) => Promise<{ success: boolean; error?: string }>;
-  loginByCode: (email: string, code: string) => Promise<{ success: boolean; error?: string }>;
-  register: (username: string, email: string, password: string, code: string) => Promise<{ success: boolean; error?: string }>;
+  isAdmin: boolean;
+  login: (username: string, password: string) => Promise<{ success: boolean; error?: string; role?: string }>;
+  loginByCode: (email: string, code: string) => Promise<{ success: boolean; error?: string; role?: string }>;
+  register: (username: string, email: string, password: string, code: string) => Promise<{ success: boolean; error?: string; role?: string }>;
   logout: () => void;
   getAuthHeaders: () => { Authorization: string };
 }
@@ -46,22 +48,26 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
       // 只有当所有登录信息都存在时才验证token
       if (token && userId && isLoggedIn === 'true') {
         try {
-          // 向服务端验证token有效性
-          const isValid = await authService.verifyToken(token);
-          if (isValid) {
-            setUser({ id: userId, token });
+          // 向服务端验证token有效性，并恢复角色
+          const verified = await authService.verifyToken(token);
+          if (verified) {
+            const role = verified.role || 'user';
+            localStorage.setItem('user_role', role);
+            setUser({ id: userId, token, role });
           } else {
             // token无效，清除本地存储
             console.log('[前端Auth] Token已失效，清除本地登录状态');
             localStorage.removeItem('token');
             localStorage.removeItem('user_id');
             localStorage.removeItem('isLoggedIn');
+            localStorage.removeItem('user_role');
           }
         } catch (error) {
           console.error('[前端Auth] 恢复登录状态出错:', error);
           localStorage.removeItem('token');
           localStorage.removeItem('user_id');
           localStorage.removeItem('isLoggedIn');
+          localStorage.removeItem('user_role');
         }
       } else {
         console.log('[前端Auth] 未找到有效的登录信息');
@@ -73,7 +79,7 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
   }, []);
 
   // 登录函数
-  const login = async (username: string, password: string): Promise<{ success: boolean; error?: string }> => {
+  const login = async (username: string, password: string): Promise<{ success: boolean; error?: string; role?: string }> => {
     console.log('[前端Auth] 开始登录流程');
     console.log('[前端Auth] 登录参数:', { username, password: '***' });
 
@@ -83,18 +89,21 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
       console.log('[前端Auth] 调用authService.login');
       const response = await authService.login({ username, password });
 
-      // 保存token和用户信息
+      // 保存token、用户信息和角色
+      const role = response.role || 'user';
       localStorage.setItem('token', response.token);
       localStorage.setItem('user_id', response.user_id);
       localStorage.setItem('isLoggedIn', 'true');
+      localStorage.setItem('user_role', role);
 
       setUser({
         id: response.user_id,
-        token: response.token
+        token: response.token,
+        role
       });
 
       console.log('[前端Auth] 已更新用户状态');
-      return { success: true };
+      return { success: true, role };
     } catch (error: any) {
       console.error('[前端Auth] 登录失败:', error);
       const errorMessage = error.response?.data?.detail || '登录失败';
@@ -109,7 +118,7 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
   };
 
   // 邮箱验证码登录函数
-  const loginByCode = async (email: string, code: string): Promise<{ success: boolean; error?: string }> => {
+  const loginByCode = async (email: string, code: string): Promise<{ success: boolean; error?: string; role?: string }> => {
     console.log('[前端Auth] 开始邮箱验证码登录流程');
     console.log('[前端Auth] 登录参数:', { email, code: '***' });
 
@@ -119,18 +128,21 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
       console.log('[前端Auth] 调用authService.loginByCode');
       const response = await authService.loginByCode({ email, code });
 
-      // 保存token和用户信息
+      // 保存token、用户信息和角色
+      const role = response.role || 'user';
       localStorage.setItem('token', response.token);
       localStorage.setItem('user_id', response.user_id);
       localStorage.setItem('isLoggedIn', 'true');
+      localStorage.setItem('user_role', role);
 
       setUser({
         id: response.user_id,
-        token: response.token
+        token: response.token,
+        role
       });
 
       console.log('[前端Auth] 已更新用户状态');
-      return { success: true };
+      return { success: true, role };
     } catch (error: any) {
       console.error('[前端Auth] 验证码登录失败:', error);
       const errorMessage = error.response?.data?.detail || '登录失败';
@@ -145,7 +157,7 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
   };
 
   // 注册函数
-  const register = async (username: string, email: string, password: string, code: string): Promise<{ success: boolean; error?: string }> => {
+  const register = async (username: string, email: string, password: string, code: string): Promise<{ success: boolean; error?: string; role?: string }> => {
     console.log('[前端Auth] 开始注册流程');
     console.log('[前端Auth] 注册参数:', { username, email, password: '***', code: '***' });
 
@@ -163,20 +175,23 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
 
       console.log('[前端Auth] 注册成功，响应数据:', response);
 
-      // 保存token和用户信息
+      // 保存token、用户信息和角色
+      const role = response.role || 'user';
       localStorage.setItem('token', response.token);
       localStorage.setItem('user_id', response.user_id);
       localStorage.setItem('isLoggedIn', 'true');
+      localStorage.setItem('user_role', role);
 
       console.log('[前端Auth] 已保存用户信息到localStorage');
 
       setUser({
         id: response.user_id,
-        token: response.token
+        token: response.token,
+        role
       });
 
       console.log('[前端Auth] 已更新用户状态');
-      return { success: true };
+      return { success: true, role };
     } catch (error: any) {
       console.error('[前端Auth] 注册失败:', error);
       const errorMessage = error.response?.data?.detail || '注册失败';
@@ -195,6 +210,7 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
     localStorage.removeItem('token');
     localStorage.removeItem('user_id');
     localStorage.removeItem('isLoggedIn');
+    localStorage.removeItem('user_role');
     setUser(null);
   };
 
@@ -215,6 +231,7 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
         authenticating,
         error,
         isAuthenticated: !!user,
+        isAdmin: user?.role === 'admin',
         login,
         loginByCode,
         register,

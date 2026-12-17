@@ -27,6 +27,7 @@ class EmailLoginRequest(BaseModel):
 class UserResponse(BaseModel):
     user_id: str
     token: str
+    role: str = "user"
 
 
 class ForgotPasswordRequest(BaseModel):

@@ -55,6 +55,33 @@ COMMAND_DEFS: dict = {
         "require_confirm": False,
         "hidden": True
     },
+    # ===== 边缘推理指令（契约 C3，任务书 A 任务 4）=====
+    "list_models": {
+        "label": "已装模型列表",
+        "description": "查询边缘设备本地已安装的模型与当前加载状态",
+        "icon": "box",
+        "require_confirm": False
+    },
+    "load_model": {
+        "label": "加载模型",
+        "description": "加载指定架构与精度的模型作为当前推理引擎",
+        "icon": "cpu",
+        "require_confirm": False,
+        "params_schema": {"arch": "string", "precision": "string", "backend": "string"}
+    },
+    "unload_model": {
+        "label": "卸载模型",
+        "description": "卸载当前加载的模型，释放推理资源",
+        "icon": "x-circle",
+        "require_confirm": True
+    },
+    "get_inference_stats": {
+        "label": "推理统计",
+        "description": "查询边缘推理统计（总数/平均延迟/告警数），reset=true 时返回后清零",
+        "icon": "bar-chart-3",
+        "require_confirm": False,
+        "params_schema": {"reset": "boolean"}
+    },
 }
 
 def list_command_definitions(include_hidden: bool = False) -> list:

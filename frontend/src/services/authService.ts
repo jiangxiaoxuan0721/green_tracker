@@ -21,6 +21,13 @@ export interface EmailLoginData {
 export interface AuthResponse {
   user_id: string;
   token: string;
+  role: string;
+}
+
+export interface VerifyResponse {
+  valid: boolean;
+  user_id: string;
+  role: string;
 }
 
 // 认证相关的API服务
@@ -67,13 +74,13 @@ export const authService = {
   },
 
   // 验证token有效性
-  async verifyToken(_token: string): Promise<boolean> {
+  async verifyToken(_token: string): Promise<VerifyResponse | null> {
     try {
-      const response = await api.get('/api/auth/verify');
-      return response.data.valid === true;
+      const response = await api.get<VerifyResponse>('/api/auth/verify');
+      return response.data.valid === true ? response.data : null;
     } catch (error: any) {
       console.error('[前端AuthService] Token验证失败:', error);
-      return false;
+      return null;
     }
   },
 

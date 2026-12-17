@@ -13,14 +13,14 @@ interface LoginFormErrors {
 }
 
 // 定义登录函数类型
-type LoginFunction = (username: string, password: string) => Promise<{ success: boolean; error?: string }>;
+type LoginFunction = (username: string, password: string) => Promise<{ success: boolean; error?: string; role?: string }>;
 
 // 定义返回类型
 interface UseLoginFormReturn {
   formData: LoginFormData;
   errors: LoginFormErrors;
   handleChange: (e: ChangeEvent<HTMLInputElement>) => void;
-  handleSubmit: (e: FormEvent) => Promise<{ success: boolean; error?: string }>;
+  handleSubmit: (e: FormEvent) => Promise<{ success: boolean; error?: string; role?: string }>;
 }
 
 // 登录表单处理钩子
@@ -67,7 +67,7 @@ export const useLoginForm = (loginFunction: LoginFunction): UseLoginFormReturn =
   };
 
   // 处理表单提交
-  const handleSubmit = async (e: FormEvent): Promise<{ success: boolean; error?: string }> => {
+  const handleSubmit = async (e: FormEvent): Promise<{ success: boolean; error?: string; role?: string }> => {
     e.preventDefault();
 
     const fieldErrors = validateForm();

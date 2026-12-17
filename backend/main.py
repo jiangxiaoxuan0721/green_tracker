@@ -141,9 +141,12 @@ from api import (
     raw_data_router,
     api_key_router,
     admin_database_router,
+    admin_platform_router,
     algorithm_router,
+    algorithm_edge_router,
     log_router,
     device_command_router,
+    annotation_router,
     mqtt_router,
 )
 
@@ -171,14 +174,23 @@ app.include_router(api_key_router, prefix="/api") # /api/api-keys
 # 注册数据库管理路由（管理员专用）
 app.include_router(admin_database_router, prefix="/api") # /api/admin/database
 
+# 注册管理员平台路由（统计与用户权限）
+app.include_router(admin_platform_router, prefix="/api") # /api/admin/platform
+
 # 注册算法路由
 app.include_router(algorithm_router, prefix="/api") # /api/algorithms
+
+# 注册算法边缘包路由（与算法路由同级，挂同一 /api/algorithms 前缀）
+app.include_router(algorithm_edge_router, prefix="/api") # /api/algorithms/*/edge/*
 
 # 注册日志路由
 app.include_router(log_router, prefix="/api") # /api/logs
 
 # 注册设备控制路由
 app.include_router(device_command_router, prefix="/api") # /api/device-commands
+
+# 注册数据标注路由
+app.include_router(annotation_router, prefix="/api") # /api/annotation
 
 # 注册MQTT管理路由
 app.include_router(mqtt_router, prefix="/api") # /api/mqtt/*

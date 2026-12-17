@@ -44,35 +44,37 @@ const Table = ({
   }
 
   return (
-    <div className={`table-wrapper ${className}`}>
-      <table className="table">
-        <thead>
-          <tr>
-            {columns.map((column, index) => (
-              <th key={index} style={column.style}>
-                {column.title}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {data.map((row, rowIndex) => (
-            <tr
-              key={row[rowKey] || rowIndex}
-              onClick={() => onRowClick && onRowClick(row)}
-              className={onRowClick ? 'table-row-clickable' : ''}
-            >
-              {columns.map((column, colIndex) => (
-                <td key={colIndex} style={column.style}>
-                  {column.render
-                    ? column.render(row[column.dataIndex], row, rowIndex)
-                    : row[column.dataIndex]}
-                </td>
+    <div className={`table-container ${className}`.trim()}>
+      <div className="table-wrapper">
+        <table className="table">
+          <thead>
+            <tr>
+              {columns.map((column, index) => (
+                <th key={index} scope="col" style={column.style}>
+                  {column.title}
+                </th>
               ))}
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {data.map((row, rowIndex) => (
+              <tr
+                key={row[rowKey] || rowIndex}
+                onClick={() => onRowClick && onRowClick(row)}
+                className={onRowClick ? 'table-row-clickable' : ''}
+              >
+                {columns.map((column, colIndex) => (
+                  <td key={colIndex} style={column.style}>
+                    {column.render
+                      ? column.render(row[column.dataIndex], row, rowIndex)
+                      : row[column.dataIndex]}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   )
 }

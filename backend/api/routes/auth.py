@@ -4,7 +4,7 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 from database.main_db import get_meta_db
 from database.user_db_manager import get_user_db
-from database.db_services import create_user, verify_user, get_user_by_email, save_verification_code, verify_and_clear_code, reset_password
+from database.db_services import create_user, verify_user, get_user_by_email, save_verification_code, verify_and_clear_code, cleanup_pending_user, reset_password
 from database.db_services.log_service import create_log
 from database.db_models.meta_model import User
 from api.schemas.auth import SendCodeRequest, UserRegister, UserLogin, EmailLoginRequest, UserResponse, ForgotPasswordRequest, ResetPasswordRequest
@@ -105,6 +105,9 @@ async def register(user: UserRegister, db: Session = Depends(get_meta_db)):
                 detail="验证码错误或已过期"
             )
 
+        # 验证码已核验，清理未注册邮箱留下的临时用户
+        cleanup_pending_user(db, user.email)
+
         # 2. 检查用户名是否已存在，创建用户
         existing_user = create_user(db, user.username, user.email, get_password_hash(user.password))
 
@@ -141,7 +144,11 @@ async def register(user: UserRegister, db: Session = Depends(get_meta_db)):
         except Exception:
             pass
 
-        return UserResponse(user_id=str(existing_user.userid), token=access_token)
+        return UserResponse(
+            user_id=str(existing_user.userid),
+            token=access_token,
+            role=getattr(existing_user, "role", "user"),
+        )
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -178,7 +185,11 @@ async def login(user: UserLogin, db: Session = Depends(get_meta_db)):
     except Exception:
         pass
 
-    return UserResponse(user_id=str(db_user.userid), token=access_token)
+    return UserResponse(
+        user_id=str(db_user.userid),
+        token=access_token,
+        role=getattr(db_user, "role", "user"),
+    )
 
 
 @router.post("/login-by-code", response_model=UserResponse)
@@ -192,6 +203,9 @@ async def login_by_code(request: EmailLoginRequest, db: Session = Depends(get_me
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="验证码错误或已过期"
         )
+
+    # 验证码已核验，清理未注册邮箱留下的临时用户
+    cleanup_pending_user(db, request.email)
 
     # 2. 查找已验证邮箱的用户
     db_user = get_user_by_email(db, request.email)
@@ -216,7 +230,11 @@ async def login_by_code(request: EmailLoginRequest, db: Session = Depends(get_me
     except Exception:
         pass
 
-    return UserResponse(user_id=str(db_user.userid), token=access_token)
+    return UserResponse(
+        user_id=str(db_user.userid),
+        token=access_token,
+        role=getattr(db_user, "role", "user"),
+    )
 
 
 # 安全方案
@@ -256,7 +274,11 @@ async def verify_token(current_user: User = Depends(get_current_user)):
     验证token有效性
     """
     # 如果能通过get_current_user依赖，说明token有效
-    return {"valid": True, "user_id": str(current_user.userid)}
+    return {
+        "valid": True,
+        "user_id": str(current_user.userid),
+        "role": getattr(current_user, "role", "user"),
+    }
 
 
 def _send_reset_email_background(email: str, code: str):
@@ -408,6 +430,7 @@ from utils.permissions import (  # noqa: E402  （放在此处导入，避免影
     PERMISSION_DEVICE_CONTROL,
     parse_permissions,
 )
+from database.db_services.user_service import is_admin  # noqa: E402
 
 
 AUTH_METHOD_JWT = "jwt"
@@ -437,6 +460,10 @@ class AuthPrincipal:
     @property
     def username(self) -> str:
         return getattr(self.user, "username", "")
+
+    @property
+    def role(self) -> str:
+        return getattr(self.user, "role", "user")
 
     # ---- 密钥上下文 ----
     @property
@@ -565,3 +592,27 @@ require_device_control = RequirePermission(PERMISSION_DEVICE_CONTROL)
 # 仅要求登录/有效密钥、不校验具体权限项的依赖
 # 适用于「拉取云端下发的采集任务」这类与数据读写/设备控制无关的设备作业接口
 require_authenticated = RequirePermission()
+
+
+class RequireAdmin:
+    """
+    管理员专属依赖：先完成统一认证，再校验用户角色为 admin。
+
+    - 未认证：由 require_authenticated 返回 401
+    - 已认证但非管理员：返回 403
+    - JWT 与 API 密钥都支持，但角色始终以密钥所属用户为准
+    """
+
+    async def __call__(
+        self,
+        principal: AuthPrincipal = Depends(require_authenticated),
+    ) -> AuthPrincipal:
+        if not is_admin(principal.user):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="需要管理员权限",
+            )
+        return principal
+
+
+require_admin = RequireAdmin()

@@ -82,6 +82,14 @@
   color: inherit;
   cursor: pointer;
 }
+.rowError {
+  margin: 4px 0 0 16px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #fca5a5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 .rowLog {
   margin: 4px 0 0 16px;
   padding: 6px;

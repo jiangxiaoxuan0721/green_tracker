@@ -86,6 +86,12 @@ const STORAGE_KEY = 'deploy_tasks_v1'
 const MAX_LOG_LINES_IN_MEMORY = 500
 const MAX_LOG_LINES_PERSISTED = 200
 const PROGRESS_THROTTLE_MS = 200
+/** 上传超过该时长没有任何进度事件则主动中止，避免请求永远悬挂且无反馈 */
+const UPLOAD_STALL_TIMEOUT_MS = 120 * 1000
+/** 分片大小：4MB。单请求体积小，遇到链路重置时可只重试当前分片 */
+const UPLOAD_CHUNK_SIZE = 4 * 1024 * 1024
+/** 单个分片遇到网络错误/5xx 时的最大重试次数 */
+const UPLOAD_CHUNK_MAX_RETRIES = 2
 
 export const useDeployTasksStore = create<DeployTasksState>()(
   persist(
@@ -144,31 +150,150 @@ export const useDeployTasksStore = create<DeployTasksState>()(
         // 1% 变化 且 ≥200ms 才写一次（避免 FAB 重渲染 + sessionStorage 高频序列化）
         let lastPct = -1
         let lastTs = 0
+        const setProgressPct = (rawPct: number) => {
+          const pct = Math.max(0, Math.min(100, rawPct))
+          const now = Date.now()
+          if (pct !== 100 && now - lastTs < PROGRESS_THROTTLE_MS) return
+          if (pct === lastPct) return
+          lastPct = pct
+          lastTs = now
+          useDeployTasksStore.getState()._setProgress(taskId, pct)
+        }
 
-        axios
-          .post<{ task_id: string; algorithm?: { id: number | string; name?: string } }>(
-            '/api/algorithms/upload',
-            formData,
+        let stalled = false
+        let stallTimer: ReturnType<typeof setTimeout> | null = null
+        const clearStallTimer = () => {
+          if (stallTimer !== null) {
+            clearTimeout(stallTimer)
+            stallTimer = null
+          }
+        }
+        const resetStallTimer = () => {
+          clearStallTimer()
+          stallTimer = setTimeout(() => {
+            stalled = true
+            controller.abort()
+          }, UPLOAD_STALL_TIMEOUT_MS)
+        }
+        resetStallTimer()
+
+        type UploadResult = {
+          task_id?: string
+          algorithm?: { id: number | string; name?: string }
+        }
+        const getFormField = (key: string): string => {
+          const value = formData.get(key)
+          return typeof value === 'string' ? value : ''
+        }
+        const parseTags = (): string[] => {
+          try {
+            const parsed = JSON.parse(getFormField('tags') || '[]')
+            return Array.isArray(parsed) ? parsed.map(String) : []
+          } catch {
+            return []
+          }
+        }
+
+        const uploadChunked = async (file: File): Promise<UploadResult> => {
+          const totalSize = file.size
+          const totalChunks = Math.ceil(totalSize / UPLOAD_CHUNK_SIZE)
+          const uploadId = crypto.randomUUID()
+          const filename = file.name || `${algorithmName}.zip`
+
+          for (let index = 0; index < totalChunks; index += 1) {
+            const start = index * UPLOAD_CHUNK_SIZE
+            const end = Math.min(totalSize, start + UPLOAD_CHUNK_SIZE)
+            const blob = file.slice(start, end)
+
+            let attempt = 0
+            for (;;) {
+              try {
+                resetStallTimer()
+                const chunkForm = new FormData()
+                chunkForm.append('upload_id', uploadId)
+                chunkForm.append('chunk_index', String(index))
+                chunkForm.append('total_chunks', String(totalChunks))
+                chunkForm.append('total_size', String(totalSize))
+                chunkForm.append('filename', filename)
+                chunkForm.append('chunk', blob, filename)
+
+                await axios.post('/api/algorithms/upload/chunk', chunkForm, {
+                  headers,
+                  signal: controller.signal,
+                  onUploadProgress: (evt) => {
+                    resetStallTimer()
+                    if (!evt.total) return
+                    const loaded = start + Math.min(evt.loaded, blob.size)
+                    setProgressPct(Math.round((loaded * 100) / totalSize))
+                  },
+                })
+                setProgressPct(Math.round((end * 100) / totalSize))
+                break
+              } catch (err: unknown) {
+                if (controller.signal.aborted) throw err
+                const status = (err as { response?: { status?: number } })?.response?.status
+                const retryable = !status || status >= 500 || status === 408 || status === 429
+                if (!retryable || attempt >= UPLOAD_CHUNK_MAX_RETRIES) throw err
+                attempt += 1
+                useDeployTasksStore.getState()._appendLog(
+                  taskId,
+                  `分片 ${index + 1}/${totalChunks} 上传失败` +
+                    `${status ? `（HTTP ${status}）` : '（网络中断）'}，` +
+                    `正在第 ${attempt} 次重试...`,
+                )
+                await new Promise((resolve) => setTimeout(resolve, 400 * attempt))
+                if (controller.signal.aborted) throw err
+              }
+            }
+          }
+
+          resetStallTimer()
+          const resp = await axios.post<UploadResult>(
+            '/api/algorithms/upload/complete',
             {
-              // axios 看到 FormData 会自动设 Content-Type + boundary；这里不要手动覆盖
-              headers,
-              signal: controller.signal,
-              onUploadProgress: (evt) => {
-                if (!evt.total) return
-                const pct = Math.round((evt.loaded * 100) / evt.total)
-                const now = Date.now()
-                if (pct !== 100 && now - lastTs < PROGRESS_THROTTLE_MS) return
-                if (pct === lastPct) return
-                lastPct = pct
-                lastTs = now
-                useDeployTasksStore.getState()._setProgress(taskId, pct)
-              },
+              upload_id: uploadId,
+              filename,
+              total_chunks: totalChunks,
+              total_size: totalSize,
+              name: getFormField('name') || algorithmName,
+              description: getFormField('description') || null,
+              category: getFormField('category') || null,
+              tags: parseTags(),
+              version: getFormField('version') || '1.0.0',
+              framework: getFormField('framework') || null,
+              input_type: getFormField('input_type') || 'image',
+              output_type: getFormField('output_type') || 'json',
             },
+            { headers, signal: controller.signal },
           )
-          .then((resp) => {
-            const backendTaskId = resp.data?.task_id
-            const algoId = Number(resp.data?.algorithm?.id) || 0
-            const algoName = resp.data?.algorithm?.name || algorithmName
+          return resp.data
+        }
+
+        const performUpload = async (): Promise<UploadResult> => {
+          const rawFile = formData.get('file')
+          // 是浏览器 File 时走分片上传；空 FormData（单测）或旧调用回退单次整包 POST
+          if (typeof File !== 'undefined' && rawFile instanceof File && rawFile.size > 0) {
+            return uploadChunked(rawFile)
+          }
+          const resp = await axios.post<UploadResult>('/api/algorithms/upload', formData, {
+            // axios 看到 FormData 会自动设 Content-Type + boundary；这里不要手动覆盖
+            headers,
+            signal: controller.signal,
+            onUploadProgress: (evt) => {
+              resetStallTimer()
+              if (!evt.total) return
+              setProgressPct(Math.round((evt.loaded * 100) / evt.total))
+            },
+          })
+          return resp.data
+        }
+
+        performUpload()
+          .then((data) => {
+            clearStallTimer()
+            const backendTaskId = data?.task_id
+            const algoId = Number(data?.algorithm?.id) || 0
+            const algoName = data?.algorithm?.name || algorithmName
             if (!backendTaskId) {
               useDeployTasksStore.getState()._markFinished(
                 taskId,
@@ -201,6 +326,16 @@ export const useDeployTasksStore = create<DeployTasksState>()(
             )
           })
           .catch((err) => {
+            clearStallTimer()
+            if (stalled) {
+              useDeployTasksStore.getState()._markFinished(
+                taskId,
+                'failed',
+                undefined,
+                '上传长时间无进展（网络连接停滞），已中止，请检查网络后重试',
+              )
+              return
+            }
             // axios 取消有两种命名：CanceledError（新） / ERR_CANCELED（旧）
             if (err?.code === 'ERR_CANCELED' || err?.name === 'CanceledError') {
               useDeployTasksStore.getState()._markFinished(
@@ -210,8 +345,18 @@ export const useDeployTasksStore = create<DeployTasksState>()(
                 '上传已取消',
               )
             } else {
-              const msg =
+              const status = err?.response?.status
+              let msg: string =
                 err?.response?.data?.detail || err?.message || '上传失败'
+              if (status === 408) {
+                msg = '上传超时（网关等待请求体超时），请检查网络后重试'
+              } else if (status === 413) {
+                msg = msg || '文件超过上传大小限制'
+              } else if (status === 401) {
+                msg = '登录已过期或未登录，请重新登录后重试'
+              } else if (err?.code === 'ERR_NETWORK' || err?.message === 'Network Error') {
+                msg = '网络连接被中断（可能被网关/代理重置），分片重试后仍失败，请检查网络后重试'
+              }
               useDeployTasksStore.getState()._markFinished(taskId, 'failed', undefined, msg)
             }
           })

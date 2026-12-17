@@ -35,6 +35,8 @@ from database.db_services.raw_data_service import (
     get_raw_data_list_for_frontend,
     update_processing_status,
     update_ai_status,
+    merge_file_meta,
+    mark_ai_analyzed,
     get_raw_data_tags,
     add_raw_data_tag,
     get_session_data_types,
@@ -62,6 +64,7 @@ from ..schemas.raw_data_upload import (
     UploadDataRequest,
     UploadFileResponse,
     UploadDataResponse,
+    InferenceReportRequest,
     SUBTYPE_UNIT_MAP
 )
 from storage.storage_manager import get_storage_manager
@@ -878,6 +881,89 @@ async def get_tags_for_raw_data(
     try:
         tags = get_raw_data_tags(db, raw_data_id)
         return {"code": 200, "message": "success", "data": {"tags": tags}}
+    finally:
+        db.close()
+
+
+@router.post("/{raw_data_id}/inference", summary="上报边缘推理结果")
+async def report_inference(
+    raw_data_id: str,
+    request: InferenceReportRequest,
+    principal: AuthPrincipal = Depends(require_data_upload)
+):
+    """
+    接收边缘设备推理结果并落库（契约 C4，任务书 A 任务 5）
+
+    认证：JWT 或 X-API-Key（需 data_upload 权限），与 upload-file 一致。
+
+    处理顺序：
+    1. file_meta 合并写入 inference 键（请求体去掉 image 字段）
+    2. ai_status=completed 且 ai_analyzed_at=当前时间
+    3. 写「病虫害」标签（label_zh 为空回落 label），source=ai
+    4. alert.triggered=true 时额外写一条「告警」标签，source=ai
+    """
+    db = principal.open_user_db()
+    try:
+        raw = get_raw_data_by_id(db, raw_data_id)
+        if not raw:
+            raise HTTPException(status_code=404, detail="原始数据不存在")
+
+        # 1. file_meta 合并 inference（请求体去掉 image）
+        payload = request.model_dump(exclude={"image"})
+        ok = merge_file_meta(db, raw_data_id, {"inference": payload})
+        if not ok:
+            raise HTTPException(status_code=500, detail="写入推理结果失败")
+
+        # 2. AI 状态置完成
+        if not mark_ai_analyzed(db, raw_data_id):
+            raise HTTPException(status_code=500, detail="更新AI状态失败")
+
+        # 3. 病虫害标签（label_zh 为空回落 label）
+        tag_value = request.result.label_zh or request.result.label
+        tag_id = add_raw_data_tag(
+            db=db,
+            raw_data_id=raw_data_id,
+            tag_category="病虫害",
+            tag_value=tag_value,
+            confidence=request.result.confidence,
+            source="ai",
+        )
+        if not tag_id:
+            raise HTTPException(status_code=500, detail="写入AI标签失败")
+
+        # 4. 本地告警触发时补一条告警标签
+        if request.alert and request.alert.triggered:
+            add_raw_data_tag(
+                db=db,
+                raw_data_id=raw_data_id,
+                tag_category="告警",
+                tag_value=tag_value,
+                confidence=request.result.confidence,
+                source="ai",
+            )
+
+        try:
+            create_log(db, "info", "data.inference",
+                       f"{principal.describe()} 上报推理结果: {request.result.label} "
+                       f"({request.model.arch}/{request.model.precision}), 告警={bool(request.alert and request.alert.triggered)}",
+                       related_id=raw_data_id, related_type="raw_data")
+        except Exception:
+            pass
+
+        return {
+            "code": 200,
+            "message": "success",
+            "data": {
+                "raw_data_id": raw_data_id,
+                "tag_id": tag_id,
+                "ai_status": "completed",
+            },
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"[推理上报] 失败: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"推理结果上报失败: {str(e)}")
     finally:
         db.close()
 

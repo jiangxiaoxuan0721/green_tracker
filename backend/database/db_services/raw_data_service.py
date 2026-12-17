@@ -345,6 +345,61 @@ def update_processing_status(db: Session, raw_data_id: str, processing_status: s
         return False
 
 
+def merge_file_meta(db: Session, raw_data_id: str, patch: Dict[str, Any]) -> bool:
+    """
+    合并写入 raw_data.file_meta 的指定键（不覆盖其他键）
+
+    任务书 A 任务 5：边缘推理结果写入 file_meta["inference"]。
+    现有 file_meta 可能为 None，按 dict 合并后写回。
+
+    Args:
+        db: 数据库会话
+        raw_data_id: 原始数据ID
+        patch: 要合并的键值对
+
+    Returns:
+        bool: 记录存在且写入成功
+    """
+    try:
+        raw = db.query(RawData).filter(RawData.id == str(raw_data_id)).first()
+        if not raw:
+            return False
+        current = dict(raw.file_meta) if isinstance(raw.file_meta, dict) else {}
+        current.update(patch)
+        # JSON 字段整体赋值触发变更追踪
+        raw.file_meta = current
+        db.commit()
+        return True
+    except Exception as e:
+        print(f"[后端RawDataService] 合并file_meta失败: {str(e)}")
+        db.rollback()
+        return False
+
+
+def mark_ai_analyzed(db: Session, raw_data_id: str) -> bool:
+    """
+    标记 AI 分析完成：ai_status=completed 且 ai_analyzed_at=当前时间
+
+    任务书 A 任务 5：现有 update_ai_status 只更新状态字段，本函数一并写时间戳。
+
+    Returns:
+        bool: 记录存在且更新成功
+    """
+    try:
+        affected_rows = db.query(RawData).filter(
+            RawData.id == str(raw_data_id)
+        ).update({
+            "ai_status": "completed",
+            "ai_analyzed_at": datetime.now(),
+        })
+        db.commit()
+        return affected_rows > 0
+    except Exception as e:
+        print(f"[后端RawDataService] 标记AI分析完成失败: {str(e)}")
+        db.rollback()
+        return False
+
+
 def update_ai_status(db: Session, raw_data_id: str, ai_status: str) -> bool:
     """
     更新原始数据AI分析状态

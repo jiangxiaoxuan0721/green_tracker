@@ -93,7 +93,8 @@ install_docker() {
 
     # 拉取镜像
     echo "拉取 MinIO Docker 镜像..."
-    docker pull minio/minio:latest
+    # Docker Hub 的 minio/minio 已下架，改用兼容的社区镜像
+    docker pull pgsty/minio:latest
 
     # 创建数据目录
     mkdir -p "$MINIO_DIR"
@@ -158,13 +159,13 @@ start_docker() {
 
     # 启动容器
     docker run -d \
-        -p $MINIO_PORT:$MINIO_PORT \
+        -p $MINIO_PORT:9000 \
         -p $CONSOLE_PORT:$CONSOLE_PORT \
         --name $CONTAINER_NAME \
         -e "MINIO_ROOT_USER=$MINIO_USER" \
         -e "MINIO_ROOT_PASSWORD=$MINIO_PASSWORD" \
         -v "$MINIO_DIR":/data \
-        minio/minio server /data --console-address ":$CONSOLE_PORT"
+        pgsty/minio server /data --address ":9000" --console-address ":$CONSOLE_PORT"
 
     echo -e "${GREEN}✓ MinIO 容器已启动${NC}"
     show_info
