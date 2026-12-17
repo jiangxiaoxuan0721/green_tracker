@@ -24,7 +24,6 @@
     "types": ["vitest/globals"],
     
     /* Path aliases */
-    "baseUrl": ".",
     "paths": {
       "@/*": ["./src/*"],
       "@/components/*": ["./src/components/*"],
