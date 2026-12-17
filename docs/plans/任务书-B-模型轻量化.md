@@ -101,22 +101,20 @@ Tomato___healthy
 
 ## 任务 4：打包与上传
 
-按契约 C2 打包，每个「架构 × 精度」一个 zip，根目录直接放 `config.json` 与 `model.onnx`：
+按契约 C2 打包，平台只有一个上传入口 `POST /api/algorithms/upload`（算法广场上传 ZIP 即可）：**上传的算法包本身就是边缘部署包，不需要另外打一套边缘包，也不需要单独调用已移除的 `/edge/packages` 接口**。平台会用同一个 ZIP 构建云端容器，并直接把同一份 ZIP 登记为边缘部署包供客户端真实下载。
+
+按 `docs/features/algorithm_development_guide.md` 的容器结构打包即可：ZIP 根目录放 `algorithm.yaml`、`requirements.txt`、`src/` 和真实权重（如 `model.onnx`）。如果一个算法包要同时提供三个精度，在根目录加 `fp32/`、`fp16/`、`int8/` 三个子目录，各目录放对应精度的真实 `model.onnx`；平台会自动识别并拆分各精度变体、默认部署精度最高的 `fp32`，无需 `edge-manifest.json`。包内可放 `labels.json` 或 `config.json` 提供类别名/中文名/图像尺寸/`mean`/`std`/`layout`/`dtype` 等预处理信息，缺失时平台用默认值（`precision=fp32`、`arch=generic`、`input` 默认 224/NCHW/float32/RGB）；`top1`、`macro_f1`、`latency_ms_ref` 等指标非必填，未评测留空，平台显示「未报告」。
 
 ```bash
-cd build/vit_b16_int8 && zip -r ../../dist/vit_b16_int8.zip config.json model.onnx
+cd build/vit_b16 && zip -r ../../dist/vit_b16_algorithm.zip .   # 根目录含 algorithm.yaml/requirements.txt/src + 可选 fp32/ fp16/ int8/ 目录
 ```
 
-`config.json` 的 `input` / `classes` / `class_names_zh` 必须与 manifest 中对应条目完全一致（客户端以本地 config 为准，两者不一致会导致推理错乱）。
-
-`class_names_zh` 至少覆盖两组模型的全部类别：
+`class_names_zh` 至少覆盖两组模型的全部类别（可从 `labels.json` 或 `edge-manifest.json` 提供）：
 
 - 水稻：Blast 稻瘟病、Bacterialblight 白叶枯病、Brownspot 褐斑病、Tungro 病毒病
 - 番茄：细菌性斑点病、早疫病、晚疫病、叶霉病、Septoria 叶斑病、红蜘蛛、靶斑病、黄化曲叶病毒病、花叶病毒病、健康
 
-写上传脚本 `tools/upload_edge_packages.py`：登录平台取 JWT → 对每个包调用 `POST /api/algorithms/{algorithm_id}/edge/packages`，表单字段见契约 C2。`top1`、`macro_f1`、`latency_ms_ref` 在精度评测完成前传空值，评测完成后再调一次接口覆盖（接口设计为同组合覆盖）。
-
-上传前本地校验：zip 能正常解压、`config.json` 是合法 JSON、`classes` 长度等于模型输出维度、`sha256` 与 manifest 一致。
+上传前本地校验（必须用真实权重，禁止用占位文本）：每个精度目录的 `model.onnx` 能被 `onnxruntime.InferenceSession(..., providers=["CPUExecutionProvider"])` 在 CPU 上加载并跑通一次推理；`classes` 长度等于模型输出维度且顺序与训练 `class_to_idx.json` 一致；`input` 与训练预处理一致；ZIP 根目录包含 `algorithm.yaml` 和 `src/`（多精度时含 `fp32/`、`fp16/`、`int8/`）。上传成功后用 `GET /api/algorithms/{algorithm_id}/edge/manifest` 确认精度条目齐全，并实际调用 `download_url` 下载验证可得真实算法包/变体，再用 `onnxruntime` 加载下载所得包。
 
 ## 任务 5：数据交付给成员 D
 

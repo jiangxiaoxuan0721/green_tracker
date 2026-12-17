@@ -1,5 +1,7 @@
 # 任务书 · 成员 A：平台侧改造
 
+> 2026-12-17 接口收敛：边缘包上传入口已合并进唯一算法上传 `POST /api/algorithms/upload`（同一算法 ZIP 同时作为边缘包登记并自动部署最高精度），`POST /api/algorithms/{algorithm_id}/edge/packages` 已移除；下文任务 2 中独立上传接口为历史设计，其余下载/manifest/部署/删除接口仍有效。
+
 仓库：`https://github.com/jiangxiaoxuan0721/green_tracker.git`
 
 ## 目标

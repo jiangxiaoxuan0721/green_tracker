@@ -2,6 +2,7 @@ from database.db_models.meta_model import Algorithm
 from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Form
 from fastapi.responses import StreamingResponse, JSONResponse
 from sqlalchemy.orm import Session
+from sqlalchemy import func
 from database.main_db import get_meta_db
 from database.user_db_manager import get_user_db
 from database.db_services import algorithm_service
@@ -14,7 +15,8 @@ from api.schemas.algorithm import (
 )
 from api.routes.auth import get_current_user
 from storage.algorithm_deploy_service import get_deploy_service, BuildInProgressError
-from storage.minio_client import MinioClient, get_minio_client
+from storage.edge_package_builder import extract_edge_packages, register_edge_packages
+from storage.minio_client import MinioClient, get_minio_client, minio_client
 from typing import BinaryIO, List, Optional
 from starlette.concurrency import run_in_threadpool
 import json
@@ -156,6 +158,7 @@ def _standard_errors(action_name: str):
     return decorator
 
 
+@router.get("", response_model=AlgorithmListResponse, include_in_schema=False)
 @router.get("/", response_model=AlgorithmListResponse)
 @_standard_errors("获取算法列表")
 async def get_algorithms(
@@ -194,6 +197,39 @@ async def get_categories(db: Session = Depends(get_meta_db)):
     return {"categories": categories}
 
 
+@router.get("/edge/list", summary="边缘客户端获取云端算法名称与ID（公开）")
+@_standard_errors("获取边缘算法列表")
+async def list_edge_algorithms(db: Session = Depends(get_meta_db)):
+    """
+    边缘客户端发现云端已有算法用：公开、无需鉴权。
+    返回算法 id/name 以及对应 manifest 地址，客户端按 manifest 下载并部署。
+    """
+    algorithms, total = algorithm_service.get_algorithm_list(
+        db, skip=0, limit=10000, include_all_statuses=True
+    )
+    from database.db_models.meta_model import AlgorithmEdgePackage
+
+    edge_counts = {
+        str(row[0]): row[1]
+        for row in db.query(AlgorithmEdgePackage.algorithm_id, func.count(AlgorithmEdgePackage.id))
+        .group_by(AlgorithmEdgePackage.algorithm_id)
+        .all()
+    }
+    items = [
+        {
+            "id": str(a.id),
+            "uuid": a.uuid,
+            "name": a.name,
+            "version": a.version,
+            "status": a.status,
+            "manifest_url": f"/api/algorithms/{a.id}/edge/manifest",
+            "edge_package_count": edge_counts.get(str(a.id), 0),
+        }
+        for a in algorithms
+    ]
+    return {"items": items, "total": total}
+
+
 @router.get("/{algorithm_id}", response_model=AlgorithmResponse)
 @_standard_errors("获取算法详情")
 async def get_algorithm_detail(algorithm_id: str, db: Session = Depends(get_meta_db)):
@@ -224,10 +260,17 @@ async def _finalize_algorithm_upload(
     input_type: str,
     output_type: str,
 ) -> AlgorithmUploadResponse:
-    """上传完成后半段：写 MinIO → 建 Algorithm 记录 → 自动触发构建 → 记日志。
+    """上传完成后半段：写 MinIO → 建 Algorithm 记录 → 登记边缘包并自动部署 → 自动触发构建 → 记日志。
 
     单包直传与分片合并共用，确保两条上传路径行为与响应完全一致。
+    同一个 zip 既是容器算法包，也从中提取边缘部署包写入对象存储。
     """
+    # 上传的算法包本身同时作为边缘部署包，解析/推断边缘元数据
+    try:
+        extracted_edge = await run_in_threadpool(extract_edge_packages, file_obj, filename)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
     # ★ 关键：预生成一个 uuid，让 MinIO 路径前缀 == Algorithm.uuid（消除 P0.2 的不一致）
     algorithm_uuid = str(uuid.uuid4())
     minio_path = f"{algorithm_uuid}/{filename}"
@@ -267,6 +310,28 @@ async def _finalize_algorithm_upload(
 
     algo_response = _algorithm_to_response(algorithm)
 
+    # 统一上传：同一算法包内的边缘部署包入库并自动部署精度最高的变体
+    edge_summary: Optional[dict] = None
+    if extracted_edge is not None:
+        try:
+            edge_summary = await run_in_threadpool(
+                register_edge_packages, db, algorithm, extracted_edge
+            )
+        except Exception as e:
+            logger.exception(f"边缘包登记失败: {e}")
+            try:
+                algorithm_service.delete_algorithm(db, str(algorithm.id))
+            except Exception as de:
+                logger.warning(f"边缘包登记失败后回滚算法记录失败: {de}")
+            try:
+                minio_client.remove_object(MinioClient.ALGORITHMS_BUCKET, minio_path)
+            except Exception as re_:
+                logger.warning(f"边缘包登记失败后回滚算法包对象失败: {re_}")
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"边缘包登记失败: {e}",
+            )
+
     # ★ P0.1 闭环：上传成功后立即异步触发构建（与「提交构建」端点共用 helper）。
     # 用 try/except 包住：构建失败不能影响上传本身的成功响应
     task_id: Optional[str] = None
@@ -295,11 +360,18 @@ async def _finalize_algorithm_upload(
         logger.warning(f"记录上传日志失败: {e}")
 
     message = "算法上传成功" + ("，正在构建镜像..." if task_id else "（自动构建未启动，可手动触发）")
+    if edge_summary:
+        deployed = edge_summary.get("deployed") or {}
+        message += (
+            f"；已登记 {len(edge_summary.get('variants', []))} 个边缘包，"
+            f"默认部署 {deployed.get('precision', '无')}"
+        )
     return AlgorithmUploadResponse(
         algorithm=algo_response,
         message=message,
         task_id=task_id,
         stream_url=stream_url,
+        edge=edge_summary,
     )
 
 
@@ -321,7 +393,9 @@ async def upload_algorithm(
     """
     上传算法包（单次整包上传，保留用于小包与兼容既有调用方）
 
-    上传算法ZIP包，包含 algorithm.yaml 元数据和代码；
+    上传算法ZIP包，包含 algorithm.yaml 元数据和代码；若包内同时包含
+    edge-manifest.json（或根目录 config.json + 权重文件），平台在实例化
+    容器服务的同时拆分各精度边缘包写入对象存储，并自动部署精度最高版本。
     上传成功后服务端自动异步触发构建（P0.1 闭环），task_id + stream_url 一并返回。
     """
     # 解析tags
@@ -590,6 +664,19 @@ async def delete_algorithm(
             minio_client.remove_object(MinioClient.ALGORITHMS_BUCKET, algorithm.minio_path)
         except Exception as e:
             logger.warning(f"删除MinIO文件失败: {e}")
+
+    # 清理该算法下全部边缘包对象与记录
+    try:
+        from database.db_services import algorithm_edge_service
+        for edge in algorithm_edge_service.list_edge_packages(db, algorithm_id):
+            if edge.object_key != algorithm.minio_path:
+                try:
+                    minio_client.remove_object(MinioClient.ALGORITHMS_BUCKET, edge.object_key)
+                except Exception as e:
+                    logger.warning(f"删除边缘包对象失败: {e}")
+            algorithm_edge_service.delete_edge_package(db, algorithm_id, edge.arch, edge.precision)
+    except Exception as e:
+        logger.warning(f"清理边缘包失败（继续删除算法）: {e}")
 
     # 删除数据库记录
     algorithm_service.delete_algorithm(db, algorithm_id)

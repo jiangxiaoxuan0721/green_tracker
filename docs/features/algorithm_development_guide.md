@@ -25,7 +25,7 @@
 
 | 阶段 | 平台行为 | 你的代码在此阶段做什么 |
 |------|----------|------------------------|
-| 1. 上传 | 校验 `.zip` 后缀与大小，流式写入 MinIO（`{算法UUID}/{文件名}`），建库记录 `status=pending` | — |
+| 1. 上传 | 校验 `.zip` 后缀与大小，流式写入 MinIO（`{算法UUID}/{文件名}`），建库记录 `status=pending`；同一算法 ZIP 同时作为边缘部署包登记（整包或按精度目录自动拆分），默认部署最高精度 | — |
 | 2. 提交构建 | 立即异步创建 build task（同一算法并发提交返回 409） | — |
 | 3. 构建镜像 | 下载并解压算法包 → 递归查找 `algorithm.yaml` → 生成 Dockerfile → 清理同前缀旧镜像 → `docker build` → 打 `:latest` 别名 | `framework` 决定基础镜像；`requirements.txt` 决定装什么 |
 | 4. 启动容器 | 清理同名旧容器 → 从端口池分配空闲主机端口 → `docker run -p {主机端口}:8000 --memory 4g` | 容器内**固定监听 8000** |
@@ -75,6 +75,29 @@ MODEL_PATH = Path(__file__).parent / "model.pth"
 ```
 
 容器工作目录为 `/app`，进程不以 `src/` 为 cwd，硬编码相对路径会失败。
+
+### 2.3 算法包即边缘部署包（同一份产物，不区分）
+
+平台只有一个上传入口：算法广场「分享算法」或 `POST /api/algorithms/upload`（分片上传 `/upload/chunk` + `/upload/complete` 属于同一逻辑入口）。**开发人员上传的同一个算法包 ZIP 既是云端容器包，也是边缘部署包**——它们是同一个东西，只是部署在不同平台，不需要为边缘端另造一套包或单独上传。旧的 `POST /api/algorithms/{algorithm_id}/edge/packages` 已移除（调用返回 404）。
+
+标准结构（沿用容器算法包结构即可，平台自动把它登记为边缘部署包）：
+
+```
+my-algorithm.zip
+├── algorithm.yaml              # 元数据（必需）
+├── requirements.txt            # 容器依赖（必需）
+├── src/                        # 代码与随包真实权重（必需）
+│   ├── predict.py
+│   ├── model.onnx / model.pth  # 真实权重，不是占位文本
+│   └── labels.json             # 可选：类别名/中文名/图像尺寸等信息
+└── fp32/ fp16/ int8/           # 可选：若一个包内放多精度变体，根目录放精度目录
+    └── model.onnx
+```
+
+- 默认情况：上传普通算法包即可。平台把它存 MinIO 后，既用于构建云端容器，也作为边缘部署包记录到 manifest；`download_url` 下载到的就是这个真实算法包本身。平台会尽量从包内 `algorithm.yaml`、`labels.json`、`config.json` 推断 `arch`、`precision`、`format`、`classes`、`input`，缺失时使用默认值（`precision=fp32`、`format` 按包内权重后缀、`arch=generic`、`input` 默认 224/NCHW/float32/RGB）。
+- 一个包内多精度：若根目录存在 `fp32/`、`bf16/`、`fp16/`、`int8/` 精度子目录（各目录内放真实权重），平台自动发现并拆出各精度变体、分别提供下载，并默认部署精度最高的变体（`fp32 > bf16 > fp16 > int8`）。也可以额外放 `edge-manifest.json` 显式声明 `arch`/`classes`/`class_names_zh`/`input`/`variants[]`（完整字段见《契约约定.md》C2），但不强制。
+- 真实下载：权重必须是真实可加载文件，不能用 `15 字节`之类占位文本。上传前在本地用 `onnxruntime.InferenceSession(..., providers=["CPUExecutionProvider"])`（或对应框架）确认能加载推理一次；`classes` 顺序与模型输出维度一致。指标字段（`top1`、`macro_f1`、`latency_ms_ref` 等）非必填，未评测留空即可，平台显示「未报告」，不阻塞下载和加载。
+- 平台行为：上传后先存对象存储并异步构建容器；同时自动登记边缘部署包（整包复用同一 MinIO 对象，或多精度目录拆分），默认部署最高精度；客户端通过 manifest 条目的 `download_url` 下载真实包，可用 `PUT /api/algorithms/{id}/edge/deploy` 切换部署版本。
 
 ---
 
@@ -429,10 +452,12 @@ def predict(file: UploadFile = File(...)):
 
 ```bash
 cd rice-disease-detection
-zip -r ../rice-disease-detection.zip .   # 在目录内部打包，不含外层目录
+zip -r ../rice-disease-detection.zip .   # 在目录内部打包，根目录含 algorithm.yaml/requirements.txt/src
 ```
 
-算法广场 → 分享算法 → 填写名称/版本/框架（**与 `algorithm.yaml` 的 `framework` 一致**）→ 上传 ZIP。上传成功即自动开始构建，可在顶部任务入口查看实时日志。
+这个 ZIP 就是完整算法包：上传后平台既用它构建云端容器，也把它本身登记为边缘部署包（同一份产物，不区分）。若一个包内要带多个精度，可在根目录再放 `fp32/`、`fp16/`、`int8/` 子目录（各放真实权重），平台自动拆分并默认部署最高精度；普通算法包无需额外清单文件。
+
+算法广场 → 分享算法 → 填写名称/版本/框架（**与 `algorithm.yaml` 的 `framework` 一致**）→ 上传 ZIP。上传成功即自动开始构建并登记边缘包，可在顶部任务入口查看实时构建日志。
 
 ---
 
@@ -468,7 +493,10 @@ zip -r ../rice-disease-detection.zip .   # 在目录内部打包，不含外层�
 - [ ] 峰值内存 < 4 GB，单次推理 < 60 s（实测）
 - [ ] 无 CUDA 依赖（`torch.cuda.is_available()` 为 `False` 时仍可运行）
 - [ ] 已用 `docker logs` 确认启动日志无异常
+- [ ] 若需边缘下载：上传的同一个算法包即作为边缘包被登记；权重必须是真实可加载文件（本地 CPU 验证通过，非占位文本）
+- [ ] 包内类别顺序/`classes` 与权重输出维度一致；多精度时根目录 `fp32/`、`fp16/`、`int8/` 目录各放真实权重
+- [ ] 未评测的指标留空即可，平台显示「未报告」，无需伪造指标
 
 ---
 
-*最后更新: 2026-09-18*
+*最后更新: 2026-12-17*

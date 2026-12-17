@@ -1,5 +1,5 @@
 from pydantic import BaseModel
-from typing import Optional, List
+from typing import Optional, List, Dict
 from datetime import datetime
 
 
@@ -80,6 +80,7 @@ class AlgorithmUploadResponse(BaseModel):
     message: str
     task_id: Optional[str] = None
     stream_url: Optional[str] = None
+    edge: Optional[Dict] = None
 
 
 class AlgorithmUploadCompleteRequest(BaseModel):
