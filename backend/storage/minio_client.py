@@ -25,6 +25,9 @@ class MinioClient:
     # MinIO 配置
     MINIO_ENDPOINT = os.getenv("MINIO_ENDPOINT", "localhost")
     MINIO_PORT = os.getenv("MINIO_PORT", "9100")
+    # 后端内部读写优先走内网/本机地址，避免绕公网域名造成带宽自竞争与首包抖动
+    MINIO_INTERNAL_ENDPOINT = os.getenv("MINIO_INTERNAL_ENDPOINT") or MINIO_ENDPOINT
+    MINIO_INTERNAL_PORT = os.getenv("MINIO_INTERNAL_PORT") or MINIO_PORT
     MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY")
     MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY")
     MINIO_SECURE = os.getenv("MINIO_SECURE", "false").lower() == "true"
@@ -35,7 +38,7 @@ class MinioClient:
             from minio import Minio
 
             self._client = Minio(
-                f"{self.MINIO_ENDPOINT}:{self.MINIO_PORT}",
+                f"{self.MINIO_INTERNAL_ENDPOINT}:{self.MINIO_INTERNAL_PORT}",
                 access_key=self.MINIO_ACCESS_KEY,
                 secret_key=self.MINIO_SECRET_KEY,
                 secure=self.MINIO_SECURE
@@ -44,7 +47,10 @@ class MinioClient:
             # 确保算法存储桶存在
             self._ensure_bucket_exists(self.ALGORITHMS_BUCKET)
 
-            logger.info(f"算法存储 MinIO 客户端初始化成功 - 存储桶: {self.ALGORITHMS_BUCKET}")
+            logger.info(
+                f"算法存储 MinIO 客户端初始化成功 - endpoint={self.MINIO_INTERNAL_ENDPOINT}:"
+                f"{self.MINIO_INTERNAL_PORT}, 存储桶: {self.ALGORITHMS_BUCKET}"
+            )
 
         except ImportError:
             logger.error("未安装 minio 库")
@@ -160,7 +166,20 @@ class MinioClient:
         """
         try:
             from datetime import timedelta
-            url = self._client.presigned_get_object(
+            # 预签名 URL 给外部访问时使用对外端点；与内部端点相同时复用客户端
+            signer = self._client
+            if (
+                self.MINIO_INTERNAL_ENDPOINT != self.MINIO_ENDPOINT
+                or self.MINIO_INTERNAL_PORT != self.MINIO_PORT
+            ):
+                from minio import Minio
+                signer = Minio(
+                    f"{self.MINIO_ENDPOINT}:{self.MINIO_PORT}",
+                    access_key=self.MINIO_ACCESS_KEY,
+                    secret_key=self.MINIO_SECRET_KEY,
+                    secure=self.MINIO_SECURE,
+                )
+            url = signer.presigned_get_object(
                 bucket_name=bucket,
                 object_name=object_name,
                 expires=timedelta(seconds=expires)

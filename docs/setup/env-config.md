@@ -93,8 +93,10 @@ cd backend && python database/migrations/20261209_add_user_role.py
 
 ### 对象存储配置
 
-- `MINIO_ENDPOINT` - MinIO服务端点
+- `MINIO_ENDPOINT` - MinIO服务端点（对外地址，用于预签名等）
 - `MINIO_PORT` - MinIO服务端口
+- `MINIO_INTERNAL_ENDPOINT` - 后端内部读写 MinIO 使用的内网/本机地址，默认沿用 `MINIO_ENDPOINT`；算法包下载建议设为 `127.0.0.1` 避免绕公网
+- `MINIO_INTERNAL_PORT` - 后端内部读写 MinIO 使用的端口，默认沿用 `MINIO_PORT`
 - `MINIO_ACCESS_KEY` - MinIO访问密钥
 - `MINIO_SECRET_KEY` - MinIO秘密密钥
 - `MINIO_BUCKET_NAME` - MinIO存储桶名称
