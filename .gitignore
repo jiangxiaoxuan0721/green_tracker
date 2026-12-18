@@ -148,3 +148,5 @@ mqtt-broker/mosquitto/config/passwd
 
 # Git worktrees
 .worktrees/
+.workbuddy/
+.vscode/

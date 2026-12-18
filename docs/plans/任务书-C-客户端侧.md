@@ -87,7 +87,7 @@ def download_package(algorithm_id: str, arch: str, precision: str, entry: dict) 
 def build_preprocess(config: dict) -> Callable[[str], np.ndarray]
 ```
 
-完全按 `config["input"]` 实现：读图转 RGB、resize 到 `(width, height)`、按 `mean`/`std` 归一化、按 `layout` 调整维度顺序、按 `dtype` 转换类型。参数一律从 config 读，代码里不写死 224 或 ImageNet 常量——换数据集时只换包，不改代码。
+完全按 `config["input"]` 实现：读图转 RGB、resize 到 `(width, height)`、按 `mean`/`std` 归一化、按 `layout` 调整维度顺序、按 `dtype` 转换类型。参数优先从 config/manifest 读取；仅当字段缺失时按契约 C1 默认值回退（`224×224`、`mean=[0,0,0]`、`std=[1,1,1]`、`NCHW`、`float32`、`RGB`），不得因缺少 `mean`/`std` 拒绝下载或加载，有值时也不在代码里写死或改为 ImageNet 常量——换数据集时只换包，不改代码。
 
 ### inference/engine.py
 

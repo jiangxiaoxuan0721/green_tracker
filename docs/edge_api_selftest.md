@@ -1,5 +1,7 @@
 # 边缘部署接口自测记录（任务书 A）
 
+> 口径说明：第 12 节（2026-12-17）已收敛为统一上传入口与“算法包即边缘包”规则；第 1–11 节保留为历史自测记录。
+
 - 日期：2026-12-06（同日追加多精度包改造）
 - 环境：本机后端 `uvicorn main:app --reload --port 6130`，PostgreSQL 元数据库 `green_tracker_meta`，MinIO `algorithms` 桶
 - 脚本：`backend/scripts_edge_selftest.py`（幂等可重复，自动清理测试数据）
@@ -142,3 +144,34 @@ $ python3 database/migrations/20261210_add_edge_packages.py
 **给成员 C 的含义**：manifest 中 `deployed_model` 就是"云端部署的那个"——设备默认加载它；
 `load_model` 指令仍可临时加载任意其他已入库变体（A/B 对比实验用 int8/fp32 对照）。
 
+## 12. 2026-12-17 接口收敛：上传入口合并为单一算法上传
+
+- 移除独立边缘包上传入口 `POST /api/algorithms/{algorithm_id}/edge/packages`（现返回 404）。
+- 统一入口为 `POST /api/algorithms/upload`（分片上传为同一逻辑入口的 `/upload/chunk` + `/upload/complete`）：
+  同一算法 zip 内可同时包含容器文件（`algorithm.yaml`、`src/` 等）与边缘包内容；平台先将其实例化为容器服务，
+  同时提取边缘变体写入 `{algorithm_uuid}/edge/{arch}/{precision}/model.zip`，并自动部署精度最高版本。
+- 边缘内容识别：根目录 `edge-manifest.json` 走多精度拆分；根目录 `config.json` + 权重文件走单精度；
+  根目录 `fp32/`/`bf16/`/`fp16/`/`int8/` 目录自动发现多精度；普通算法包不要求任何边缘专用文件，
+  整包本身直接作为边缘部署包登记（`object_key` 复用上传算法包 MinIO 对象，不再复制第二份）。
+- 上传响应新增 `edge` 字段（`arch` / `variants` / `deployed`），便于前端展示登记结果。
+- 删除算法时级联清理其全部边缘包对象与记录。
+- 存量回填：已将两个已有算法包（`rice_disease_algorithm` 91 MB、番茄 `tomato-disease-vit-b16-fp32` 318 MB）
+  回填为各自的边缘部署包，manifest 可直接查到并下载真实算法包（原占位边缘包已清理）。
+- 自测（`backend/scripts_edge_selftest.py`）：31 项断言全部 PASS，覆盖统一上传、多精度拆分与自动部署、
+  manifest、各精度下载、整包边缘下载字节一致、部署切换、旧入口 404、删除清理及推理上报回归。
+
+## 13. 2026-12-18 联调问题修复
+
+- 共享对象删除保护：整包复用时边缘记录与容器算法包共用同一 MinIO 对象；`DELETE /edge/packages/{arch}/{precision}`
+  现在检测 `object_key == algorithm.minio_path` 或其它边缘记录引用，共享时只删数据库记录、不删对象；
+  实测删除后 `GET /api/algorithms/{id}/download` 仍返回上传的完整算法包。
+- 精度目录优先级：`extract_edge_packages` 改为「edge-manifest → 精度目录与根级 config+权重合并 → 根级单精度 → 整包复用」；
+  根级 fp32 与 `int8/`、`fp32/` 同时存在时全部登记，同精度以精度目录版本为准，不再跳过 `int8/`。
+- 预处理默认值与平台补齐：`normalize_input` 对 `input` 统一补齐 `width=224`/`height=224`/`mean=[0,0,0]`/
+  `std=[1,1,1]`/`layout=NCHW`/`dtype=float32`/`color=RGB`；manifest 与拆分生成的 `config.json` 均输出完整字段，
+  水稻算法清单现已带 `mean`/`std` 默认值，`mean`/`std`/`dtype` 等不再作为上传、下载或加载前置条件。
+- 下载 Range：`/api/algorithms/{id}/download` 与 `/api/algorithms/{id}/edge/packages/{arch}/{precision}/download`
+  支持 `Range: bytes=start-end`，返回 `206` + `Content-Range` + `Accept-Ranges: bytes`；无 Range 200 整包；
+  越界/非法返回 `416`；`MinioClient.iter_object` 支持 offset/length 流式分段读取。
+- 自测结果：`backend/scripts_edge_selftest.py` **35 项断言 PASS**；后端 `pytest` **49 passed**。
+- 契约与算法开发指南同步补充：预处理参数默认值/可省略、Range 下载、共享对象引用保护、云端/算法端/客户端三端跨平台（Windows/Linux）适配约定。
