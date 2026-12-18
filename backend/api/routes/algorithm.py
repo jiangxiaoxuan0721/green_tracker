@@ -1,5 +1,5 @@
 from database.db_models.meta_model import Algorithm
-from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Form
+from fastapi import APIRouter, Depends, Header, HTTPException, status, UploadFile, File, Form
 from fastapi.responses import StreamingResponse, JSONResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import func
@@ -13,6 +13,7 @@ from api.schemas.algorithm import (
     AlgorithmListResponse, AlgorithmUploadResponse, AlgorithmUploadCompleteRequest,
     ReviewCreate, ReviewResponse
 )
+from api.download_stream import streaming_object_response
 from api.routes.auth import get_current_user
 from storage.algorithm_deploy_service import get_deploy_service, BuildInProgressError
 from storage.edge_package_builder import extract_edge_packages, register_edge_packages
@@ -770,12 +771,13 @@ async def get_reviews(
 @_standard_errors("下载算法")
 async def download_algorithm(
     algorithm_id: str,
+    range_header: Optional[str] = Header(default=None, alias="Range"),
     db: Session = Depends(get_meta_db)
 ):
     """
     下载算法包用于本地部署
 
-    公开下载，不需要认证。
+    公开下载，不需要认证；支持 HTTP Range（断点续传/分片读取）。
     """
     import io
     import urllib.parse
@@ -793,50 +795,23 @@ async def download_algorithm(
     # 对中文文件名进行 RFC 5987 编码 + ASCII 兼容 fallback
     encoded_filename = urllib.parse.quote(f"{algorithm.name}_v{algorithm.version}.zip")
     safe_filename = f"algorithm_{algorithm.uuid[:8]}_v{algorithm.version}.zip"
+    headers = {
+        "Content-Disposition": f"attachment; filename=\"{safe_filename}\"; filename*=utf-8''{encoded_filename}",
+        "Content-Type": "application/zip",
+    }
 
-    # 尝试流式传输；失败则降级到一次性 BytesIO
+    # 优先流式传输（支持 Range）；异常时降级到一次性读取
     try:
-        # 流式获取对象 chunk（公开 API，不再直访 _client）
-        chunks = minio_client.iter_object(MinioClient.ALGORITHMS_BUCKET, algorithm.minio_path)
-
-        async def file_streamer():
-            try:
-                for chunk in chunks:
-                    yield chunk
-            finally:
-                chunks.close()  # 触发 generator finally → release_conn
-
-        # 尝试获取文件大小以设置 Content-Length
-        size = minio_client.stat_object_size(MinioClient.ALGORITHMS_BUCKET, algorithm.minio_path)
-        if size is not None:
-            headers = {
-                "Content-Disposition": f"attachment; filename=\"{safe_filename}\"; filename*=utf-8''{encoded_filename}",
-                "Content-Length": str(size),
-                "Content-Type": "application/zip",
-            }
-        else:
-            # 无法 stat 时降级到无 Content-Length 的流式响应
-            headers = {
-                "Content-Disposition": f"attachment; filename=\"{safe_filename}\"; filename*=utf-8''{encoded_filename}",
-                "Content-Type": "application/zip",
-            }
-
-        return StreamingResponse(
-            file_streamer(),
-            media_type="application/zip",
-            headers=headers,
+        return streaming_object_response(
+            algorithm.minio_path, headers, range_header
         )
-
     except Exception as e:
-        # 流式失败：降级到一次性读取（小文件兜底）
         logger.warning(f"流式下载失败，回退一次性读取: {e}")
         file_data = minio_client.get_object(MinioClient.ALGORITHMS_BUCKET, algorithm.minio_path)
         return StreamingResponse(
             io.BytesIO(file_data),
             media_type="application/zip",
-            headers={
-                "Content-Disposition": f"attachment; filename=\"{safe_filename}\"; filename*=utf-8''{encoded_filename}",
-            },
+            headers={"Content-Disposition": headers["Content-Disposition"]},
         )
 
 

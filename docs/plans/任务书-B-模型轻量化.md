@@ -103,7 +103,7 @@ Tomato___healthy
 
 按契约 C2 打包，平台只有一个上传入口 `POST /api/algorithms/upload`（算法广场上传 ZIP 即可）：**上传的算法包本身就是边缘部署包，不需要另外打一套边缘包，也不需要单独调用已移除的 `/edge/packages` 接口**。平台会用同一个 ZIP 构建云端容器，并直接把同一份 ZIP 登记为边缘部署包供客户端真实下载。
 
-按 `docs/features/algorithm_development_guide.md` 的容器结构打包即可：ZIP 根目录放 `algorithm.yaml`、`requirements.txt`、`src/` 和真实权重（如 `model.onnx`）。如果一个算法包要同时提供三个精度，在根目录加 `fp32/`、`fp16/`、`int8/` 三个子目录，各目录放对应精度的真实 `model.onnx`；平台会自动识别并拆分各精度变体、默认部署精度最高的 `fp32`，无需 `edge-manifest.json`。包内可放 `labels.json` 或 `config.json` 提供类别名/中文名/图像尺寸/`mean`/`std`/`layout`/`dtype` 等预处理信息，缺失时平台用默认值（`precision=fp32`、`arch=generic`、`input` 默认 224/NCHW/float32/RGB）；`top1`、`macro_f1`、`latency_ms_ref` 等指标非必填，未评测留空，平台显示「未报告」。
+按 `docs/features/algorithm_development_guide.md` 的容器结构打包即可：ZIP 根目录放 `algorithm.yaml`、`requirements.txt`、`src/` 和真实权重（如 `model.onnx`）。如果一个算法包要同时提供三个精度，在根目录加 `fp32/`、`fp16/`、`int8/` 三个子目录，各目录放对应精度的真实 `model.onnx`；平台会自动识别并拆分各精度变体、默认部署精度最高的 `fp32`，无需 `edge-manifest.json`。包内可放 `labels.json` 或 `config.json` 提供类别名/中文名/图像尺寸/`mean`/`std`/`layout`/`dtype` 等预处理信息；这些预处理字段可省略，平台会补齐默认值（`width=224`/`height=224`/`mean=[0,0,0]`/`std=[1,1,1]`/`layout=NCHW`/`dtype=float32`/`color=RGB`，即不做归一化）。只有训练确实采用非默认预处理（如 ImageNet 均值方差）时才必须写明。`top1`、`macro_f1`、`latency_ms_ref` 等指标非必填，未评测留空，平台显示「未报告」。ZIP 内路径使用 `/`、JSON 用 UTF-8 无 BOM，不放入符号链接或 OS 专有二进制，Windows/Linux 打包结果可直接互通。
 
 ```bash
 cd build/vit_b16 && zip -r ../../dist/vit_b16_algorithm.zip .   # 根目录含 algorithm.yaml/requirements.txt/src + 可选 fp32/ fp16/ int8/ 目录
@@ -114,7 +114,7 @@ cd build/vit_b16 && zip -r ../../dist/vit_b16_algorithm.zip .   # 根目录含 a
 - 水稻：Blast 稻瘟病、Bacterialblight 白叶枯病、Brownspot 褐斑病、Tungro 病毒病
 - 番茄：细菌性斑点病、早疫病、晚疫病、叶霉病、Septoria 叶斑病、红蜘蛛、靶斑病、黄化曲叶病毒病、花叶病毒病、健康
 
-上传前本地校验（必须用真实权重，禁止用占位文本）：每个精度目录的 `model.onnx` 能被 `onnxruntime.InferenceSession(..., providers=["CPUExecutionProvider"])` 在 CPU 上加载并跑通一次推理；`classes` 长度等于模型输出维度且顺序与训练 `class_to_idx.json` 一致；`input` 与训练预处理一致；ZIP 根目录包含 `algorithm.yaml` 和 `src/`（多精度时含 `fp32/`、`fp16/`、`int8/`）。上传成功后用 `GET /api/algorithms/{algorithm_id}/edge/manifest` 确认精度条目齐全，并实际调用 `download_url` 下载验证可得真实算法包/变体，再用 `onnxruntime` 加载下载所得包。
+上传前本地校验（必须用真实权重，禁止用占位文本）：每个精度目录的 `model.onnx` 能被 `onnxruntime.InferenceSession(..., providers=["CPUExecutionProvider"])` 在 CPU 上加载并跑通一次推理；`classes` 长度等于模型输出维度且顺序与训练 `class_to_idx.json` 一致；若使用非默认预处理，`input` 参数必须与训练一致并写入包内，否则确认可接受平台默认无归一化；ZIP 根目录包含 `algorithm.yaml` 和 `src/`（多精度时含 `fp32/`、`fp16/`、`int8/`）。上传成功后用 `GET /api/algorithms/{algorithm_id}/edge/manifest` 确认精度条目齐全，并实际调用 `download_url` 下载验证可得真实算法包/变体，再用 `onnxruntime` 加载下载所得包。
 
 ## 任务 5：数据交付给成员 D
 

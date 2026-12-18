@@ -94,10 +94,19 @@ my-algorithm.zip
     └── model.onnx
 ```
 
-- 默认情况：上传普通算法包即可。平台把它存 MinIO 后，既用于构建云端容器，也作为边缘部署包记录到 manifest；`download_url` 下载到的就是这个真实算法包本身。平台会尽量从包内 `algorithm.yaml`、`labels.json`、`config.json` 推断 `arch`、`precision`、`format`、`classes`、`input`，缺失时使用默认值（`precision=fp32`、`format` 按包内权重后缀、`arch=generic`、`input` 默认 224/NCHW/float32/RGB）。
-- 一个包内多精度：若根目录存在 `fp32/`、`bf16/`、`fp16/`、`int8/` 精度子目录（各目录内放真实权重），平台自动发现并拆出各精度变体、分别提供下载，并默认部署精度最高的变体（`fp32 > bf16 > fp16 > int8`）。也可以额外放 `edge-manifest.json` 显式声明 `arch`/`classes`/`class_names_zh`/`input`/`variants[]`（完整字段见《契约约定.md》C2），但不强制。
-- 真实下载：权重必须是真实可加载文件，不能用 `15 字节`之类占位文本。上传前在本地用 `onnxruntime.InferenceSession(..., providers=["CPUExecutionProvider"])`（或对应框架）确认能加载推理一次；`classes` 顺序与模型输出维度一致。指标字段（`top1`、`macro_f1`、`latency_ms_ref` 等）非必填，未评测留空即可，平台显示「未报告」，不阻塞下载和加载。
-- 平台行为：上传后先存对象存储并异步构建容器；同时自动登记边缘部署包（整包复用同一 MinIO 对象，或多精度目录拆分），默认部署最高精度；客户端通过 manifest 条目的 `download_url` 下载真实包，可用 `PUT /api/algorithms/{id}/edge/deploy` 切换部署版本。
+- 默认情况：上传普通算法包即可。平台把它存 MinIO 后，既用于构建云端容器，也作为边缘部署包记录到 manifest；`download_url` 下载到的就是这个真实算法包本身。平台会尽量从包内 `algorithm.yaml`、`labels.json`、`config.json` 推断 `arch`、`precision`、`format`、`classes`、`input`，缺失时使用默认值（`precision=fp32`、`format` 按包内权重后缀、`arch=generic`、`input` 默认 `width=224`/`height=224`/`mean=[0,0,0]`/`std=[1,1,1]`/`layout=NCHW`/`dtype=float32`/`color=RGB`）。平台在 manifest 与生成的 `config.json` 中都会补齐这些默认值。
+- 一个包内多精度：若根目录存在 `fp32/`、`bf16/`、`fp16/`、`int8/` 精度子目录（各目录内放真实权重），平台自动发现并拆出各精度变体、分别提供下载，并默认部署精度最高的变体（`fp32 > bf16 > fp16 > int8`）。根级 `config.json`+根级权重可与精度目录同时存在，两者合并登记，同精度以精度目录为准（不会跳过 `int8/`）。也可以额外放 `edge-manifest.json` 显式声明 `arch`/`classes`/`class_names_zh`/`input`/`variants[]`（完整字段见《契约约定.md》C2），但不强制。
+- 预处理参数不是部署前提：`mean`、`std`、`dtype`、`layout`、`color`、`width`、`height` 均可省略，平台与客户端统一按默认值补齐（无归一化），客户端不得因水稻等算法清单缺少 `mean`/`std` 拒绝下载或加载。只有模型训练确实使用非默认预处理（如 ImageNet 均值方差或其它输入尺寸）时，才需在 `labels.json`、`config.json` 或 `edge-manifest.json` 的 `input` 中写明；否则按默认值执行即可。
+- 真实下载：权重必须是真实可加载文件，不能用 `15 字节`之类占位文本。上传前在本地用 `onnxruntime.InferenceSession(..., providers=["CPUExecutionProvider"])`（或对应框架）确认能加载推理一次；`classes` 顺序与模型输出维度一致。ONNX CPU 权重供客户端加载/切换；PyTorch `.pth` 包客户端保留原始 ZIP、不加载。指标字段（`top1`、`macro_f1`、`latency_ms_ref` 等）非必填，未评测留空即可，平台显示「未报告」，不阻塞下载和加载。
+- 平台行为：上传后先存对象存储并异步构建容器；同时自动登记边缘部署包（整包复用同一 MinIO 对象，或多精度目录拆分），默认部署最高精度；客户端通过 manifest 条目的 `download_url` 下载真实包，可用 `PUT /api/algorithms/{id}/edge/deploy` 切换部署版本。下载接口支持 HTTP Range 断点续传（206/Content-Range，越界 416），删除共享边缘包记录不会删除容器算法包对象。
+
+### 2.4 三端跨平台适配（Windows / Linux）
+
+本平台约定的是同一套协议与同一份 ZIP，不按操作系统分叉接口；三端各自完成本端适配：
+
+- 算法开发端（Windows/Linux 均可打包）：在目录内部用正斜杠路径打包（`zip -r` 或 Windows 压缩工具均保持 `/` 条目），JSON 用 UTF-8 无 BOM；不要放入符号链接、盘符/绝对路径、仅某一 OS 可用的二进制依赖。ONNX 权重导出为 CPU 可移植模型（opset 与 onnxruntime CPU 兼容）；PyTorch 代码用 `__file__` 定位资源。Windows 上写的非默认预处理参数（`mean`/`std`/尺寸/layout/dtype）必须写进 `labels.json`/`config.json`/`edge-manifest.json`，未写即按默认无归一化。
+- 云端：负责把上传包按统一规则入库、默认补齐 `input` 默认值、提供公开列表/manifest/下载与 Range/206/416、保护共享 MinIO 对象；`download_url` 始终是相对 `/api/...`，客户端无需区分 Windows/Linux 地址。
+- 客户端（GTClient，含 Windows 桌面版）：路径统一使用 `pathlib` / `storage/paths.py`，兼容反斜杠与长路径；解压 zip 时规范 `/` 并防目录穿越；替换本地模型文件前关闭文件句柄（Windows 文件锁），使用临时文件+原子替换；`onnxruntime`、`numpy`、`Pillow` 按 OS 选择 CPU wheel 并同步登记到 `packaging/windows/install.ps1` 与 Linux 打包脚本；按 `format` 分派：`onnx` 才加载推理，`pth` 等保留原始 ZIP。Windows 平台特有的测试基线差异单独标记/跳过，不改云端协议；断网验证在 Windows 用防火墙阻断平台域名出站。
 
 ---
 
@@ -495,6 +504,8 @@ zip -r ../rice-disease-detection.zip .   # 在目录内部打包，根目录含 
 - [ ] 已用 `docker logs` 确认启动日志无异常
 - [ ] 若需边缘下载：上传的同一个算法包即作为边缘包被登记；权重必须是真实可加载文件（本地 CPU 验证通过，非占位文本）
 - [ ] 包内类别顺序/`classes` 与权重输出维度一致；多精度时根目录 `fp32/`、`fp16/`、`int8/` 目录各放真实权重
+- [ ] 预处理参数可省略；若使用非默认 `mean`/`std`/尺寸等，已写入 `labels.json`/`config.json`/`edge-manifest.json`（否则接受默认无归一化）
+- [ ] ZIP 条目为 POSIX `/` 路径、UTF-8 无 BOM，无符号链接/盘符/OS 专有二进制，可在 Windows 与 Linux 互通解压
 - [ ] 未评测的指标留空即可，平台显示「未报告」，无需伪造指标
 
 ---

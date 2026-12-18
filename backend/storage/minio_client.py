@@ -175,20 +175,20 @@ class MinioClient:
         bucket: str,
         object_name: str,
         chunk_size: int = 1024 * 1024,
+        offset: int = 0,
+        length: int = 0,
     ) -> Iterator[bytes]:
-        """流式读取对象 chunk（生成器）。
+        """流式读取对象 chunk（生成器，支持 MinIO Range offset/length）。
 
+        - `offset=0, length=0` 读取整个对象；length>0 读取从 offset 起 length 字节
         - 调用方应 `iter.close()` 或消费完退出 with 块，触发底层 response.release_conn()
         - generator 被 GC 时 finally 也会兜底释放（但不保证立即）
-        - 用法：
-            chunks = minio_client.iter_object(bucket, key)
-            try:
-                for chunk in chunks:
-                    ...
-            finally:
-                chunks.close()
         """
-        response = self._client.get_object(bucket, object_name)
+        kwargs = {}
+        if offset or length:
+            kwargs["offset"] = offset
+            kwargs["length"] = length
+        response = self._client.get_object(bucket, object_name, **kwargs)
         try:
             while True:
                 chunk = response.read(chunk_size)

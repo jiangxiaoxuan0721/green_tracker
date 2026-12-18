@@ -105,6 +105,8 @@ def test_plain_container_package_is_also_edge_package():
     assert extracted["classes"] == ["A", "B"]
     assert extracted["class_names_zh"] == {"A": "甲"}
     assert extracted["input"]["width"] == 224
+    assert extracted["input"]["mean"] == [0, 0, 0]
+    assert extracted["input"]["std"] == [1, 1, 1]
     assert len(extracted["variants"]) == 1
     v = extracted["variants"][0]
     assert v["precision"] == "fp32"
@@ -132,6 +134,52 @@ def test_precision_dirs_without_manifest_are_discovered():
         with zipfile.ZipFile(io.BytesIO(v["data"])) as z:
             assert "config.json" in z.namelist()
             assert "model.onnx" in z.namelist()
+
+
+def test_root_config_and_precision_dirs_are_merged():
+    """根级 config.json+权重 与精度子目录共存时都要登记，精度目录优先。"""
+    config = {
+        "arch": "resnet50", "precision": "fp32", "format": "onnx", "backend": "cpu",
+        "classes": ["A", "B"], "input": {"width": 224, "height": 224},
+    }
+    raw = _zip_bytes({
+        "config.json": config,
+        "model.onnx": b"ROOT-FP32",
+        "int8/model.onnx": b"DIR-CPU-INT8",
+        "fp32/model.onnx": b"DIR-FP32",
+    })
+    extracted = extract_edge_packages(io.BytesIO(raw), "mixed.zip")
+    assert extracted is not None
+    assert extracted["arch"] == "resnet50"
+    assert extracted["input"]["mean"] == [0, 0, 0]
+    assert extracted["input"]["std"] == [1, 1, 1]
+    by_precision = {v["precision"]: v for v in extracted["variants"]}
+    assert sorted(by_precision) == ["fp32", "int8"]
+    # 同精度 fp32 以精度目录版本为准，而不是根级 model.onnx
+    with zipfile.ZipFile(io.BytesIO(by_precision["fp32"]["data"])) as z:
+        assert z.read("model.onnx") == b"DIR-FP32"
+    with zipfile.ZipFile(io.BytesIO(by_precision["int8"]["data"])) as z:
+        assert z.read("model.onnx") == b"DIR-CPU-INT8"
+        cfg = json.loads(z.read("config.json"))
+        assert cfg["input"]["mean"] == [0, 0, 0]
+
+
+def test_root_config_only_kept_when_precision_dir_not_overlapping():
+    """根级 fp32 与 int8 目录并存时，两者都保留（int8 不被跳过）。"""
+    config = {
+        "arch": "vit_b16", "precision": "fp32", "format": "onnx", "backend": "cpu",
+        "classes": ["A"], "input": {"width": 224, "height": 224, "std": [0.5]},
+    }
+    raw = _zip_bytes({
+        "config.json": config,
+        "model.onnx": b"ROOT-FP32",
+        "int8/model.onnx": b"DIR-INT8",
+    })
+    extracted = extract_edge_packages(io.BytesIO(raw), "mixed.zip")
+    assert extracted is not None
+    assert sorted(v["precision"] for v in extracted["variants"]) == ["fp32", "int8"]
+    assert extracted["input"]["std"] == [0.5]
+    assert extracted["input"]["mean"] == [0, 0, 0]
 
 
 def test_extract_invalid_manifest_raises():

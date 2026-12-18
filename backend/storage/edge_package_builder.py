@@ -7,8 +7,9 @@
 
 平台对上传包按以下优先级登记边缘部署包：
 1. 根目录存在 edge-manifest.json：按其声明拆分多个精度变体（可选）
-2. 根目录存在 config.json + 权重文件：单精度边缘元数据（可选）
-3. 根目录存在 fp32/bf16/fp16/int8 精度目录：自动发现并拆分各精度（可选）
+2. 根目录精度目录（fp32/bf16/fp16/int8）与根级 config.json+权重可同时存在：
+   两者合并登记，同精度以精度目录为准（可选）
+3. 根目录存在 config.json + 权重文件：单精度边缘元数据（可选）
 4. 否则整个上传 zip 本身作为边缘部署包（复用同一 MinIO 对象），
    arch/precision/format/classes/input 从包内信息尽力推断，缺失给默认值。
 """
@@ -35,6 +36,32 @@ INNER_MANIFEST_NAME = "edge-manifest.json"
 METRIC_KEYS = ("params_m", "flops_g", "top1", "macro_f1", "latency_ms_ref")
 
 PRECISION_DIRS = ("fp32", "bf16", "fp16", "int8")
+
+# 预处理字段平台统一补齐的默认值（新契约：mean/std 等参数可省略，不作为部署前置条件）
+DEFAULT_INPUT = {
+    "width": 224,
+    "height": 224,
+    "mean": [0, 0, 0],
+    "std": [1, 1, 1],
+    "layout": "NCHW",
+    "dtype": "float32",
+    "color": "RGB",
+}
+
+
+def normalize_input(input_obj: Optional[dict]) -> dict:
+    """补齐 input 默认值，保证 manifest / config.json 始终包含完整预处理字段。"""
+    result = {
+        **DEFAULT_INPUT,
+        "mean": list(DEFAULT_INPUT["mean"]),
+        "std": list(DEFAULT_INPUT["std"]),
+    }
+    if isinstance(input_obj, dict):
+        for key, value in input_obj.items():
+            if value is None or value == "" or value == [] or value == {}:
+                continue
+            result[key] = value
+    return result
 
 # 单精度边缘包允许保留的根级文件（其余视为容器代码，不进入边缘包）
 _SINGLE_EDGE_FILES = (
@@ -87,10 +114,10 @@ def _split_multi_variant(zfile: zipfile.ZipFile, inner: dict):
     if not isinstance(variants, list) or not variants:
         raise ValueError(f"{INNER_MANIFEST_NAME} 缺少 variants 数组或为空")
     classes = inner.get("classes")
-    input_obj = inner.get("input")
+    input_obj = normalize_input(inner.get("input"))
     zh_map = inner.get("class_names_zh")
-    if not isinstance(classes, list) or not isinstance(input_obj, dict):
-        raise ValueError(f"{INNER_MANIFEST_NAME} 需要 classes（JSON 数组）与 input（JSON 对象）字段")
+    if not isinstance(classes, list):
+        raise ValueError(f"{INNER_MANIFEST_NAME} 需要 classes（JSON 数组）字段")
     if zh_map is not None and not isinstance(zh_map, dict):
         raise ValueError(f"{INNER_MANIFEST_NAME} class_names_zh 必须是 JSON 对象")
 
@@ -146,9 +173,9 @@ def _extract_root_config_package(zfile: zipfile.ZipFile):
     arch = config.get("arch")
     precision = config.get("precision")
     classes = config.get("classes")
-    input_obj = config.get("input")
-    if not arch or not precision or not isinstance(classes, list) or not isinstance(input_obj, dict):
+    if not arch or not precision or not isinstance(classes, list):
         return None
+    input_obj = normalize_input(config.get("input"))
 
     kept = [n for n in zfile.namelist() if n in _SINGLE_EDGE_FILES and not n.endswith("/")]
     with tempfile.SpooledTemporaryFile(max_size=64 * 1024 * 1024) as out:
@@ -278,12 +305,7 @@ def _extract_metadata_hints(zfile: zipfile.ZipFile, names) -> tuple:
                     input_obj[key] = data[key]
         break
 
-    input_obj.setdefault("width", 224)
-    input_obj.setdefault("height", 224)
-    input_obj.setdefault("layout", "NCHW")
-    input_obj.setdefault("dtype", "float32")
-    input_obj.setdefault("color", "RGB")
-    return classes, zh_map, input_obj
+    return classes, zh_map, normalize_input(input_obj)
 
 
 def _meta_variants(zfile: zipfile.ZipFile, algo_meta: dict, filename: str) -> dict:
@@ -327,13 +349,20 @@ def _discover_precision_dirs(zfile: zipfile.ZipFile, names) -> dict:
 
 
 def _build_discovered_variants(zfile: zipfile.ZipFile, algo_meta: dict, filename: str,
-                               precision_dirs: dict) -> dict:
-    """自动发现精度目录并生成自包含变体 zip。"""
+                               precision_dirs: dict, root_parsed=None) -> dict:
+    """自动发现精度目录并生成自包含变体 zip；根级 config+权重 也合并登记。"""
     names = set(zfile.namelist())
-    hint_classes, zh_map, input_obj = _extract_metadata_hints(zfile, names)
-    combined_meta = " ".join(str(v) for v in algo_meta.values() if isinstance(v, (str, int, float)))
-    arch = _normalize_arch(algo_meta.get("arch"), str(algo_meta.get("model") or ""),
-                           combined_meta, filename or "")
+    if root_parsed is not None:
+        arch, hint_classes, zh_map, input_obj, root_variants = root_parsed
+        input_obj = normalize_input(input_obj)
+    else:
+        hint_classes, zh_map, input_obj = _extract_metadata_hints(zfile, names)
+        combined_meta = " ".join(
+            str(v) for v in algo_meta.values() if isinstance(v, (str, int, float))
+        )
+        arch = _normalize_arch(algo_meta.get("arch"), str(algo_meta.get("model") or ""),
+                               combined_meta, filename or "")
+        root_variants = []
     variants = []
     for prec in PRECISION_DIRS:
         files = precision_dirs.get(prec)
@@ -367,6 +396,11 @@ def _build_discovered_variants(zfile: zipfile.ZipFile, algo_meta: dict, filename
             "sha256": hashlib.sha256(data).hexdigest(),
             "file_size": len(data),
         })
+    # 根级 config+权重 的精度目录未覆盖时也保留；同精度以精度目录版本为准
+    dir_precisions = {v["precision"] for v in variants}
+    for rv in root_variants:
+        if rv["precision"] not in dir_precisions:
+            variants.append(rv)
     return {
         "arch": arch,
         "classes": hint_classes,
@@ -397,35 +431,41 @@ def extract_edge_packages(file_obj, filename: str = "") -> Optional[dict]:
                 "arch": arch,
                 "classes": classes,
                 "class_names_zh": zh_map,
-                "input": input_obj,
+                "input": normalize_input(input_obj),
                 "variants": variants,
             }
 
-        parsed = _extract_root_config_package(zfile)
-        if parsed is not None:
-            arch, classes, zh_map, input_obj, variants = parsed
+        precision_dirs = _discover_precision_dirs(zfile, names)
+        root_parsed = _extract_root_config_package(zfile)
+        if precision_dirs:
+            algo_meta = _read_algorithm_yaml(zfile)
+            metadata = (
+                algo_meta.get("metadata")
+                if isinstance(algo_meta.get("metadata"), dict) else algo_meta
+            )
+            return _build_discovered_variants(
+                zfile, metadata, filename, precision_dirs, root_parsed=root_parsed
+            )
+        if root_parsed is not None:
+            arch, classes, zh_map, input_obj, variants = root_parsed
             return {
                 "arch": arch,
                 "classes": classes,
                 "class_names_zh": zh_map,
-                "input": input_obj,
+                "input": normalize_input(input_obj),
                 "variants": variants,
             }
 
+        # 默认路径：整个上传 zip 本身就是边缘部署包（复用容器算法包对象）
         algo_meta = _read_algorithm_yaml(zfile)
         metadata = algo_meta.get("metadata") if isinstance(algo_meta.get("metadata"), dict) else algo_meta
-        precision_dirs = _discover_precision_dirs(zfile, names)
-        if precision_dirs:
-            return _build_discovered_variants(zfile, metadata, filename, precision_dirs)
-
-        # 默认路径：整个上传 zip 本身就是边缘部署包（复用容器算法包对象）
         info = _meta_variants(zfile, metadata, filename)
         size, sha256 = _stream_digest(file_obj)
         return {
             "arch": info["arch"],
             "classes": info["classes"],
             "class_names_zh": info["class_names_zh"],
-            "input": info["input"],
+            "input": normalize_input(info["input"]),
             "variants": [{
                 "precision": info["precision"],
                 "format": info["format"],
@@ -454,7 +494,7 @@ def register_edge_packages(db, algorithm, extracted: dict) -> dict:
     arch = extracted["arch"]
     classes = extracted["classes"]
     zh_map = extracted.get("class_names_zh")
-    input_obj = extracted["input"]
+    input_obj = normalize_input(extracted["input"])
     variants = extracted["variants"]
     source_object_key = getattr(algorithm, "minio_path", None)
 

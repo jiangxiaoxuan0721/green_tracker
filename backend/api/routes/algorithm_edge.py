@@ -13,11 +13,11 @@ import logging
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Depends, Header, HTTPException, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from api.download_stream import streaming_object_response
 from api.routes.auth import get_current_user
 from database.db_models.meta_model import Algorithm, User
 from database.db_services import algorithm_edge_service
@@ -25,6 +25,7 @@ from database.db_services import algorithm_service
 from database.db_services.log_service import create_log
 from database.main_db import get_meta_db
 from database.user_db_manager import get_user_db
+from storage.edge_package_builder import normalize_input
 from storage.minio_client import MinioClient, minio_client
 
 logger = logging.getLogger(__name__)
@@ -57,12 +58,13 @@ async def download_edge_package(
     algorithm_id: str,
     arch: str,
     precision: str,
+    range_header: Optional[str] = Header(default=None, alias="Range"),
     db: Session = Depends(get_meta_db),
 ):
     """
     下载边缘部署包（契约 C2，公开访问，与现有算法下载一致）
 
-    流式返回 zip；stat 失败时降级为无 Content-Length 流；不存在返回 404。
+    流式返回 zip，支持 HTTP Range（断点续传/分片读取）；不存在返回 404。
     """
     _get_algorithm_or_404(db, algorithm_id)
     record = algorithm_edge_service.get_edge_package(db, algorithm_id, arch, precision)
@@ -70,24 +72,11 @@ async def download_edge_package(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="边缘包不存在")
 
     try:
-        chunks = minio_client.iter_object(MinioClient.ALGORITHMS_BUCKET, record.object_key)
-
-        async def file_streamer():
-            try:
-                for chunk in chunks:
-                    yield chunk
-            finally:
-                chunks.close()
-
-        size = minio_client.stat_object_size(MinioClient.ALGORITHMS_BUCKET, record.object_key)
         headers = {
             "Content-Disposition": f'attachment; filename="{arch}_{precision}.zip"',
             "Content-Type": "application/zip",
         }
-        if size is not None:
-            headers["Content-Length"] = str(size)
-
-        return StreamingResponse(file_streamer(), media_type="application/zip", headers=headers)
+        return streaming_object_response(record.object_key, headers, range_header)
     except HTTPException:
         raise
     except Exception as e:
@@ -106,16 +95,26 @@ async def delete_edge_package(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_meta_db),
 ):
-    """删除边缘部署包：MinIO 对象 + 数据库记录"""
-    _get_algorithm_or_404(db, algorithm_id)
+    """删除边缘部署包记录；共享对象（容器算法包 / 其它边缘记录引用）不删 MinIO 对象"""
+    algorithm = _get_algorithm_or_404(db, algorithm_id)
     record = algorithm_edge_service.get_edge_package(db, algorithm_id, arch, precision)
     if record is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="边缘包不存在")
 
-    try:
-        minio_client.remove_object(MinioClient.ALGORITHMS_BUCKET, record.object_key)
-    except Exception as e:
-        logger.warning(f"删除边缘包对象失败（继续删除记录）: {e}")
+    shared_with_container = record.object_key == algorithm.minio_path
+    shared_with_other = any(
+        other.id != record.id and other.object_key == record.object_key
+        for other in algorithm_edge_service.list_edge_packages(db, algorithm_id)
+    )
+    if shared_with_container or shared_with_other:
+        logger.info(
+            f"边缘包对象与容器算法包/其它边缘记录共享，跳过删除 MinIO 对象: {record.object_key}"
+        )
+    else:
+        try:
+            minio_client.remove_object(MinioClient.ALGORITHMS_BUCKET, record.object_key)
+        except Exception as e:
+            logger.warning(f"删除边缘包对象失败（继续删除记录）: {e}")
 
     algorithm_edge_service.delete_edge_package(db, algorithm_id, arch, precision)
 
@@ -215,7 +214,7 @@ async def get_edge_manifest(
             "latency_ms_ref": r.latency_ms_ref,
             "classes": json.loads(r.classes) if r.classes else [],
             "class_names_zh": json.loads(r.class_names_zh) if r.class_names_zh else None,
-            "input": json.loads(r.input) if r.input else {},
+            "input": normalize_input(json.loads(r.input) if r.input else {}),
             "deployed": bool(r.is_deployed),
             "created_at": r.created_at.isoformat() if r.created_at else None,
         })

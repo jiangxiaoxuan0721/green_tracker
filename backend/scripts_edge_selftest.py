@@ -169,6 +169,26 @@ if pm.get("models"):
     check("整包边缘下载字节与上传算法包一致",
           dl.status_code == 200 and dl.content == plain_bytes,
           f"status={dl.status_code} len={len(dl.content)}")
+    # Range 断点续传：206 + Content-Range + 分段字节一致
+    rng = requests.get(f"{BASE}{dl_path}", headers={"Range": "bytes=0-63"})
+    check("下载支持 Range（206/Content-Range/分段字节）",
+          rng.status_code == 206
+          and rng.headers.get("Content-Range") == f"bytes 0-63/{len(plain_bytes)}"
+          and rng.headers.get("Accept-Ranges") == "bytes"
+          and rng.content == plain_bytes[:64],
+          f"status={rng.status_code} cr={rng.headers.get('Content-Range')}")
+    bad_rng = requests.get(f"{BASE}{dl_path}", headers={"Range": "bytes=999999-"})
+    check("越界 Range 返回 416", bad_rng.status_code == 416, str(bad_rng.status_code))
+    # 删除共享边缘记录不应删除容器算法包对象
+    del_edge = requests.delete(
+        f"{BASE}/algorithms/{plain_id}/edge/packages/{pm['models'][0]['arch']}/fp32",
+        headers=headers,
+    )
+    check("删除共享边缘包记录 200", del_edge.status_code == 200, del_edge.text[:120])
+    still = requests.get(f"{BASE}/algorithms/{plain_id}/download")
+    check("删除共享边缘记录后算法包仍可下载",
+          still.status_code == 200 and still.content == plain_bytes,
+          f"status={still.status_code} len={len(still.content)}")
 if plain_id:
     requests.delete(f"{BASE}/algorithms/{plain_id}", headers=headers)
 
