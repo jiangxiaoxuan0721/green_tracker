@@ -90,8 +90,10 @@ const PROGRESS_THROTTLE_MS = 200
 const UPLOAD_STALL_TIMEOUT_MS = 120 * 1000
 /** 分片大小：4MB。单请求体积小，遇到链路重置时可只重试当前分片 */
 const UPLOAD_CHUNK_SIZE = 4 * 1024 * 1024
+/** 并行分片数：浏览器同源 HTTPS/HTTP2 下多路复用，高 RTT/丢包链路吞吐显著高于串行 */
+const UPLOAD_CHUNK_CONCURRENCY = 4
 /** 单个分片遇到网络错误/5xx 时的最大重试次数 */
-const UPLOAD_CHUNK_MAX_RETRIES = 2
+const UPLOAD_CHUNK_MAX_RETRIES = 5
 
 export const useDeployTasksStore = create<DeployTasksState>()(
   persist(
@@ -200,7 +202,17 @@ export const useDeployTasksStore = create<DeployTasksState>()(
           const uploadId = crypto.randomUUID()
           const filename = file.name || `${algorithmName}.zip`
 
-          for (let index = 0; index < totalChunks; index += 1) {
+          // 并行分片会乱序完成，进度必须按“每个分片已上传字节”聚合，
+          // 不能再用 start + 当前请求 loaded（否则并行时会互相覆盖、进度回退）。
+          const loadedByChunk = new Map<number, number>()
+          const updateChunkProgress = (index: number, loaded: number, chunkSize: number) => {
+            loadedByChunk.set(index, Math.max(0, Math.min(loaded, chunkSize)))
+            let uploaded = 0
+            loadedByChunk.forEach((value) => { uploaded += value })
+            setProgressPct(Math.round((uploaded * 100) / totalSize))
+          }
+
+          const uploadOneChunk = async (index: number): Promise<void> => {
             const start = index * UPLOAD_CHUNK_SIZE
             const end = Math.min(totalSize, start + UPLOAD_CHUNK_SIZE)
             const blob = file.slice(start, end)
@@ -222,13 +234,12 @@ export const useDeployTasksStore = create<DeployTasksState>()(
                   signal: controller.signal,
                   onUploadProgress: (evt) => {
                     resetStallTimer()
-                    if (!evt.total) return
-                    const loaded = start + Math.min(evt.loaded, blob.size)
-                    setProgressPct(Math.round((loaded * 100) / totalSize))
+                    if (typeof evt.loaded !== 'number') return
+                    updateChunkProgress(index, evt.loaded, blob.size)
                   },
                 })
-                setProgressPct(Math.round((end * 100) / totalSize))
-                break
+                updateChunkProgress(index, blob.size, blob.size)
+                return
               } catch (err: unknown) {
                 if (controller.signal.aborted) throw err
                 const status = (err as { response?: { status?: number } })?.response?.status
@@ -241,11 +252,32 @@ export const useDeployTasksStore = create<DeployTasksState>()(
                     `${status ? `（HTTP ${status}）` : '（网络中断）'}，` +
                     `正在第 ${attempt} 次重试...`,
                 )
-                await new Promise((resolve) => setTimeout(resolve, 400 * attempt))
+                // 指数退避：400ms/800ms/1.6s/3.2s/6.4s，避免链路抖动时立刻重试再次失败
+                await new Promise((resolve) => setTimeout(resolve, 400 * 2 ** (attempt - 1)))
                 if (controller.signal.aborted) throw err
               }
             }
           }
+
+          // 固定 worker 池：同一浏览器连接上 HTTP/2 多路复用并行上传，
+          // 不为每个分片新建 Promise（避免大文件时一次性打出几百个请求）。
+          let nextChunkIndex = 0
+          const uploadWorker = async (): Promise<void> => {
+            while (!controller.signal.aborted) {
+              const index = nextChunkIndex
+              nextChunkIndex += 1
+              if (index >= totalChunks) return
+              try {
+                await uploadOneChunk(index)
+              } catch (err) {
+                controller.abort()
+                throw err
+              }
+            }
+          }
+          const workerCount = Math.min(UPLOAD_CHUNK_CONCURRENCY, totalChunks)
+          await Promise.all(Array.from({ length: workerCount }, () => uploadWorker()))
+          setProgressPct(100)
 
           resetStallTimer()
           const resp = await axios.post<UploadResult>(
