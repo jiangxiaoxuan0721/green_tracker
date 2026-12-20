@@ -92,14 +92,26 @@ def _build_variant_zip(zfile: zipfile.ZipFile, prefix: str, config: dict) -> byt
     """
     从多精度包抽取单个变体，输出自包含 zip：
     变体目录下全部条目（去掉前缀）+ 根目录 config.json。
+
+    变体目录自带的 config.json 一律跳过：根级 config.json 由 edge-manifest.json
+    确定性生成、写在最后——ZIP 允许重名条目，但 Python zipfile 读重名时
+    后写入者覆盖前者，这里把该隐式行为变成确定语义，避免产出资重的坏包。
     """
     entries = [n for n in zfile.namelist() if n.startswith(prefix) and not n.endswith("/")]
     if not entries:
         raise ValueError(f"变体目录 {prefix} 下没有任何文件，请检查 edge-manifest.json 的 prefix")
     with tempfile.SpooledTemporaryFile(max_size=64 * 1024 * 1024) as out:
         with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as vzip:
+            written: set = set()
             for name in entries:
-                vzip.writestr(name[len(prefix):], zfile.read(name))
+                stripped = name[len(prefix):]
+                if stripped == "config.json":
+                    continue
+                if stripped in written:
+                    logger.warning(f"变体 {prefix} 目标名重复，保留先写入条目并跳过: {stripped}")
+                    continue
+                written.add(stripped)
+                vzip.writestr(stripped, zfile.read(name))
             vzip.writestr("config.json", json.dumps(config, ensure_ascii=False, indent=2))
         out.seek(0)
         return out.read()
@@ -381,9 +393,15 @@ def _build_discovered_variants(zfile: zipfile.ZipFile, algo_meta: dict, filename
         }
         with tempfile.SpooledTemporaryFile(max_size=64 * 1024 * 1024) as out:
             with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as ez:
+                written: set = set()
                 for name, stripped in zip(files, stripped_names):
+                    # 通用防重守卫：源包内重名条目去前缀后可能撞名，先写入者保留
+                    if stripped in written:
+                        logger.warning(f"精度目录 {prec}/ 目标名重复，跳过: {stripped}")
+                        continue
+                    written.add(stripped)
                     ez.writestr(stripped, zfile.read(name))
-                if "config.json" not in stripped_names:
+                if "config.json" not in written:
                     ez.writestr("config.json", json.dumps(config, ensure_ascii=False, indent=2))
             out.seek(0)
             data = out.read()

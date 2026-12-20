@@ -675,3 +675,51 @@
 .spin {
   animation: spin 1s linear infinite;
 }
+/* 下载进度条：右下角悬浮，多连接分块下载时的可视反馈 */
+.download-progress-chip {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 380px;
+  padding: 10px 14px;
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-lg);
+  background: var(--bg-component);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+  font-size: 0.82rem;
+  color: var(--text-primary);
+}
+
+.download-progress-name {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.download-progress-track {
+  flex: 1;
+  min-width: 90px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--bg-subtle);
+  overflow: hidden;
+}
+
+.download-progress-fill {
+  height: 100%;
+  border-radius: 3px;
+  background: var(--primary-color);
+  transition: width 0.2s ease;
+}
+
+.download-progress-text {
+  min-width: 44px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}

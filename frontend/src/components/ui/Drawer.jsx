@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { Copy, X } from 'lucide-react'
 import './Drawer.css'
 
@@ -10,7 +10,16 @@ const Drawer = ({
   children,
   footer,
   width = 480,
+  /** 鼠标进入抽屉区域后，首次离开即收回（用于悬停预览类交互） */
+  closeOnMouseLeave = false,
 }) => {
+  // 是否已有鼠标进入过抽屉：只有进入过，离开才触发收回（"首次离开"语义）
+  const mouseEnteredRef = useRef(false)
+
+  useEffect(() => {
+    if (isOpen) mouseEnteredRef.current = false
+  }, [isOpen])
+
   useEffect(() => {
     if (!isOpen) return undefined
 
@@ -30,6 +39,14 @@ const Drawer = ({
 
   if (!isOpen) return null
 
+  const handlePanelMouseEnter = () => {
+    mouseEnteredRef.current = true
+  }
+
+  const handlePanelMouseLeave = () => {
+    if (closeOnMouseLeave && mouseEnteredRef.current) onClose()
+  }
+
   return (
     <div
       className="drawer-overlay"
@@ -43,6 +60,8 @@ const Drawer = ({
         role="dialog"
         aria-modal="true"
         aria-label={typeof title === 'string' ? title : undefined}
+        onMouseEnter={handlePanelMouseEnter}
+        onMouseLeave={handlePanelMouseLeave}
       >
         <div className="drawer-header">
           <div className="drawer-heading">

@@ -7,10 +7,12 @@
  * - 单行展开日志：点击 task row 展开 logLines（最大 500 行）
  * - 实时更新：zustand store 的 logLines 由 NDJSON 流持续推入
  * - 上传阶段：行内显示进度条 + "上传中 N%"；可点 X 取消（= removeTask，触发 controller.abort）
+ * - 上传失败/取消/丢失且持有原始表单时：行内显示「重新上传」按钮（retryUpload，
+ *   新 uploadId + 新连接重建通道），便于链路停滞后的快速重试
  * - 全部出终态后倒计时自动清空并隐藏（不必手动关，也不会常驻占位）
  */
 import { useEffect, useState } from 'react'
-import { Cpu, ChevronDown, ChevronUp, X, Circle } from 'lucide-react'
+import { Cpu, ChevronDown, ChevronUp, X, Circle, RotateCcw } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
 import { useDeployTasksStore, type DeployStatus, type DeployTask } from '@/store/useDeployTasksStore'
 import styles from './DeployTasksFab.module.css'
@@ -40,11 +42,19 @@ const STATUS_LABEL: Record<DeployStatus, string> = {
 /** 全部任务都出终态后，自动收起前留给用户看结果的时间 */
 const AUTO_DISMISS_MS = 8000
 /** 有失败任务时留更久——错误日志是要读的，别急着收 */
-const AUTO_DISMISS_ON_ERROR_MS = 20000
+const AUTO_DISMISS_ON_ERROR_MS = 60000
 
 /** 行内可见关闭按钮的判定：已完成 OR 上传中（取消上传） */
 function canClose(t: DeployTask): boolean {
   return Boolean(t.finishedAt) || t.status === 'uploading'
+}
+
+/** 行内可见「重新上传」按钮的判定：上传类任务出了失败终态，且还持有原始表单 */
+function canRetry(t: DeployTask): boolean {
+  return (
+    Boolean(t.uploadInput)
+    && (t.status === 'failed' || t.status === 'lost' || t.status === 'cancelled')
+  )
 }
 
 export const DeployTasksFab = () => {
@@ -56,6 +66,7 @@ export const DeployTasksFab = () => {
   const collapsed = useDeployTasksStore((s) => s.collapsed)
   const toggleCollapsed = useDeployTasksStore((s) => s.toggleCollapsed)
   const removeTask = useDeployTasksStore((s) => s.removeTask)
+  const retryUpload = useDeployTasksStore((s) => s.retryUpload)
   const clearFinished = useDeployTasksStore((s) => s.clearFinished)
 
   if (tasks.length === 0) return null
@@ -89,7 +100,12 @@ export const DeployTasksFab = () => {
       {!collapsed && (
         <ul className={styles.list}>
           {tasks.map((t) => (
-            <DeployTaskRow key={t.taskId} task={t} onClose={() => removeTask(t.taskId)} />
+            <DeployTaskRow
+              key={t.taskId}
+              task={t}
+              onClose={() => removeTask(t.taskId)}
+              onRetry={() => retryUpload(t.taskId)}
+            />
           ))}
         </ul>
       )}
@@ -121,7 +137,11 @@ const AutoDismissCountdown = ({
   return <span className={styles.headerHint}>{seconds}s 后自动关闭</span>
 }
 
-const DeployTaskRow = ({ task, onClose }: { task: DeployTask; onClose: () => void }) => {
+const DeployTaskRow = ({ task, onClose, onRetry }: {
+  task: DeployTask
+  onClose: () => void
+  onRetry: () => void
+}) => {
   const [expanded, setExpanded] = useState(false)
   const color = STATUS_COLOR[task.status] || 'gray'
   const statusLabel =
@@ -137,6 +157,20 @@ const DeployTaskRow = ({ task, onClose }: { task: DeployTask; onClose: () => voi
         <span className={styles.rowName}>{task.algorithmName}</span>
         <span className={styles.rowStatus}>{statusLabel}</span>
         {task.result && <span className={styles.rowPort}>:{task.result.port}</span>}
+        {canRetry(task) && (
+          <button
+            type="button"
+            className={styles.rowClose}
+            onClick={(e) => {
+              e.stopPropagation()
+              onRetry()
+            }}
+            aria-label="重新上传"
+            title="重新上传（全新通道，快速重试）"
+          >
+            <RotateCcw size={14} />
+          </button>
+        )}
         {canClose(task) && (
           <button
             type="button"

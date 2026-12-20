@@ -21,7 +21,8 @@ export type DeployStatus =
 export interface DeployTask {
   /** 本地行 id（crypto.randomUUID），也是 store key */
   taskId: string
-  algorithmId: number
+  /** 算法 ID：后端主键是 UUID 字符串，兼容旧数字 ID */
+  algorithmId: number | string
   algorithmName: string
   status: DeployStatus
   logLines: string[]
@@ -35,13 +36,18 @@ export interface DeployTask {
   backendTaskId?: string
   /** transient —— 不持久化；既给 axios.signal 也给 stream fetch.signal 复用 */
   controller?: AbortController
+  /**
+   * transient —— 不持久化；原始上传表单与请求头。
+   * 仅上传类任务持有，供「重新上传」重建通道（新 uploadId + 新连接）使用
+   */
+  uploadInput?: { formData: FormData; headers: Record<string, string> }
 }
 
 interface DeployTasksState {
   tasks: Record<string, DeployTask>
   collapsed: boolean
   submit: (
-    algorithmId: number,
+    algorithmId: number | string,
     algorithmName: string,
     headers: Record<string, string>,
   ) => Promise<DeployTask>
@@ -63,12 +69,19 @@ interface DeployTasksState {
    */
   attachExisting: (
     taskId: string,
-    algorithmId: number,
+    algorithmId: number | string,
     algorithmName: string,
     headers: Record<string, string>,
   ) => DeployTask
   cancelStream: (taskId: string) => void
   removeTask: (taskId: string) => void
+  /**
+   * 重新上传：对失败 / 取消 / 丢失的上传任务，用保存的原始表单
+   * 发起一次全新上传（全新 uploadId、AbortController、HTTP 连接——
+   * 即“重新建立通道”），原任务行移除，便于链路停滞后的快速重试。
+   * 无 uploadInput（如页面刷新降级的 lost 任务）时为空操作。
+   */
+  retryUpload: (taskId: string) => void
   /** 清掉所有已出终态的任务行（全部跑完后自动收起整条任务栏） */
   clearFinished: () => void
   toggleCollapsed: () => void
@@ -86,12 +99,16 @@ const STORAGE_KEY = 'deploy_tasks_v1'
 const MAX_LOG_LINES_IN_MEMORY = 500
 const MAX_LOG_LINES_PERSISTED = 200
 const PROGRESS_THROTTLE_MS = 200
-/** 上传超过该时长没有任何进度事件则主动中止，避免请求永远悬挂且无反馈 */
-const UPLOAD_STALL_TIMEOUT_MS = 120 * 1000
-/** 分片大小：4MB。单请求体积小，遇到链路重置时可只重试当前分片 */
-const UPLOAD_CHUNK_SIZE = 4 * 1024 * 1024
-/** 并行分片数：浏览器同源 HTTPS/HTTP2 下多路复用，高 RTT/丢包链路吞吐显著高于串行 */
-const UPLOAD_CHUNK_CONCURRENCY = 4
+/** 上传超过该时长没有任何进度事件则主动中止并整任务失败，
+ * 让用户立即用「重新上传」重建通道，避免请求永远悬挂且无反馈 */
+const UPLOAD_STALL_TIMEOUT_MS = 30 * 1000
+/** 分片大小：16MB（与后端 MAX_UPLOAD_CHUNK_SIZE 对齐）。分片越大，
+ * 单请求的 multipart/HTTP 开销占比越低，高带宽高 RTT 链路吞吐越高；
+ * 遇到链路重置时仍只需重试当前分片，重试代价可接受 */
+const UPLOAD_CHUNK_SIZE = 16 * 1024 * 1024
+/** 并行分片数：HTTP/1.1 下浏览器同域允许 6 条并发连接，全部用满；
+ * 每条分片独占一条 TCP 连接，无共享流控窗口 */
+const UPLOAD_CHUNK_CONCURRENCY = 6
 /** 单个分片遇到网络错误/5xx 时的最大重试次数 */
 const UPLOAD_CHUNK_MAX_RETRIES = 5
 
@@ -113,7 +130,7 @@ export const useDeployTasksStore = create<DeployTasksState>()(
         if (!r.ok) {
           throw new Error(`提交失败 HTTP ${r.status}`)
         }
-        const { task_id } = await r.json() as { task_id: string; stream_url: string }
+        const { task_id, stream_url } = await r.json() as { task_id: string; stream_url: string }
 
         const task: DeployTask = {
           taskId: task_id,
@@ -127,7 +144,7 @@ export const useDeployTasksStore = create<DeployTasksState>()(
         }
         set((s) => ({ tasks: { ...s.tasks, [task_id]: task } }))
         // 后台订阅流（fire-and-forget）
-        subscribeStream(task_id, task_id, headers, get).catch((e) =>
+        subscribeStream(task_id, task_id, headers, get, stream_url).catch((e) =>
           console.error('[deploy] stream error', e),
         )
         return task
@@ -145,6 +162,7 @@ export const useDeployTasksStore = create<DeployTasksState>()(
           logLines: [],
           startedAt: Date.now(),
           controller,
+          uploadInput: { formData, headers },
         }
         set((s) => ({ tasks: { ...s.tasks, [taskId]: task } }))
 
@@ -181,6 +199,7 @@ export const useDeployTasksStore = create<DeployTasksState>()(
 
         type UploadResult = {
           task_id?: string
+          stream_url?: string
           algorithm?: { id: number | string; name?: string }
         }
         const getFormField = (key: string): string => {
@@ -279,7 +298,15 @@ export const useDeployTasksStore = create<DeployTasksState>()(
           await Promise.all(Array.from({ length: workerCount }, () => uploadWorker()))
           setProgressPct(100)
 
-          resetStallTimer()
+          // 服务端合并登记阶段：complete 请求是纯 JSON 小请求、没有任何上传进度
+          // 事件，但服务端要扫描 zip / 全量上传 MinIO / 拆分登记变体，大包需要
+          // 1~2 分钟——停滞看门狗（30s 无进度即 abort）在这里是误杀，必须停掉，
+          // 让请求自然完成；真正的网络断连会走 catch 的网络错误分支
+          clearStallTimer()
+          useDeployTasksStore.getState()._appendLog(
+            taskId,
+            '[upload] 分片上传完毕，服务端正在合并与登记边缘包（大包约需 1~2 分钟）...',
+          )
           const resp = await axios.post<UploadResult>(
             '/api/algorithms/upload/complete',
             {
@@ -324,7 +351,9 @@ export const useDeployTasksStore = create<DeployTasksState>()(
           .then((data) => {
             clearStallTimer()
             const backendTaskId = data?.task_id
-            const algoId = Number(data?.algorithm?.id) || 0
+            // 算法主键是 UUID 字符串——绝不能 Number() 强转（会变 NaN→0，
+            // 曾导致流订阅打到 /api/algorithms/0/... 404，任务被误标"已丢失"）
+            const algoId = data?.algorithm?.id ?? 0
             const algoName = data?.algorithm?.name || algorithmName
             if (!backendTaskId) {
               useDeployTasksStore.getState()._markFinished(
@@ -353,7 +382,8 @@ export const useDeployTasksStore = create<DeployTasksState>()(
                 },
               }
             })
-            subscribeStream(taskId, backendTaskId, headers, get).catch((e) =>
+            // 优先用后端返回的 stream_url（路径已含真实算法 ID），避免前端拼错
+            subscribeStream(taskId, backendTaskId, headers, get, data?.stream_url).catch((e) =>
               console.error('[deploy] stream error', e),
             )
           })
@@ -429,6 +459,16 @@ export const useDeployTasksStore = create<DeployTasksState>()(
         })
       },
 
+      retryUpload: (taskId) => {
+        const t = get().tasks[taskId]
+        if (!t?.uploadInput) return
+        // 原行移除（连带 abort 残留的 controller），再发起全新上传：
+        // upload() 内部会生成新 taskId / uploadId / AbortController，
+        // 分片请求走全新 HTTP 连接，等效于“重新建立通道”
+        get().removeTask(taskId)
+        get().upload(t.uploadInput.formData, t.algorithmName, t.uploadInput.headers)
+      },
+
       clearFinished: () =>
         set((s) => ({
           tasks: Object.fromEntries(
@@ -497,6 +537,8 @@ export const useDeployTasksStore = create<DeployTasksState>()(
               controller: undefined,
               // 进度是 transient，不持久化；上传是 fire-and-forget，刷新即降级为 lost
               progress: undefined,
+              // 原始表单（含 File/FormData）无法且不应持久化；刷新后重试需重选文件
+              uploadInput: undefined,
               logLines: t.logLines.slice(-MAX_LOG_LINES_PERSISTED),
             },
           ]),
@@ -536,11 +578,14 @@ async function subscribeStream(
   backendTaskId: string,
   headers: Record<string, string>,
   get: () => DeployTasksState,
+  /** 后端返回的完整流地址（/api/algorithms/{id}/build/stream?task_id=...）；
+   * 优先使用，避免前端用 algorithmId 重拼路径出错 */
+  streamUrl?: string,
 ): Promise<void> {
   const state = get()
   const task = state.tasks[taskId]
   if (!task) return
-  const url = `/api/algorithms/${task.algorithmId}/build/stream?task_id=${backendTaskId}`
+  const url = streamUrl || `/api/algorithms/${task.algorithmId}/build/stream?task_id=${backendTaskId}`
   let resp: Response
   try {
     resp = await fetch(url, { headers, signal: task.controller?.signal })

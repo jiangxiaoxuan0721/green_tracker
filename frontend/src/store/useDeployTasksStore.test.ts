@@ -99,11 +99,19 @@ describe('useDeployTasksStore', () => {
     ;(axios as any).post = vi.fn((url: string, data: any) => {
       calls.push({ url, data })
       if (url === '/api/algorithms/upload/complete') {
-        return Promise.resolve({ data: { task_id: 'bt1', algorithm: { id: 9, name: '分片算法' } } })
+        return Promise.resolve({
+          data: {
+            task_id: 'bt1',
+            // stream_url 含真实算法 ID：前端必须原样使用（曾因 algorithmId 被
+            // Number() 强转成 0 而拼错路径，任务被误标"已丢失"）
+            stream_url: '/api/algorithms/algo-uuid-1234/build/stream?task_id=bt1',
+            algorithm: { id: 'algo-uuid-1234', name: '分片算法' },
+          },
+        })
       }
       return Promise.resolve({ data: { ok: true } })
     })
-    const file = new File([new Uint8Array(4 * 1024 * 1024 + 10)], 'big.zip', { type: 'application/zip' })
+    const file = new File([new Uint8Array(16 * 1024 * 1024 + 10)], 'big.zip', { type: 'application/zip' })
     const fd = new FormData()
     fd.append('file', file)
     fd.append('name', '分片算法')
@@ -133,6 +141,10 @@ describe('useDeployTasksStore', () => {
     const t = useDeployTasksStore.getState().tasks[taskId]
     expect(t.status).toBe('building')
     expect(t.backendTaskId).toBe('bt1')
+    // UUID 主键必须原样保留，且流订阅使用后端返回的 stream_url
+    expect(t.algorithmId).toBe('algo-uuid-1234')
+    expect((global.fetch as any).mock.calls[0][0])
+      .toBe('/api/algorithms/algo-uuid-1234/build/stream?task_id=bt1')
   })
 
   it('upload missing task_id from backend marks task failed', async () => {
@@ -142,5 +154,38 @@ describe('useDeployTasksStore', () => {
     const t = useDeployTasksStore.getState().tasks[taskId]
     expect(t.status).toBe('failed')
     expect(t.error).toBe('后端未返回 task_id')
+  })
+
+  it('retryUpload spawns a fresh uploading task and removes the old one', () => {
+    ;(axios as any).post.mockResolvedValue({ data: { ok: true } })
+    const fd = new FormData()
+    fd.append('file', new File([new Uint8Array(10)], 'a.zip', { type: 'application/zip' }))
+    const taskId = useDeployTasksStore.getState().upload(fd, '重试算法', {})
+    expect(useDeployTasksStore.getState().tasks[taskId].uploadInput).toBeDefined()
+
+    // 模拟上传失败出终态后，点「重新上传」
+    useDeployTasksStore.getState()._markFinished(taskId, 'failed', undefined, '上传停滞')
+    useDeployTasksStore.getState().retryUpload(taskId)
+
+    const tasks = useDeployTasksStore.getState().tasks
+    expect(tasks[taskId]).toBeUndefined()
+    const newIds = Object.keys(tasks)
+    expect(newIds).toHaveLength(1)
+    const retried = tasks[newIds[0]]
+    expect(retried.taskId).not.toBe(taskId)
+    expect(retried.algorithmName).toBe('重试算法')
+    expect(retried.status).toBe('uploading')
+    expect(retried.uploadInput).toBeDefined()
+  })
+
+  it('retryUpload is a no-op without saved uploadInput', () => {
+    useDeployTasksStore.setState({
+      tasks: {
+        t1: { taskId: 't1', algorithmId: 1, algorithmName: 'a', status: 'lost', logLines: [], startedAt: 1 } as any,
+      },
+    })
+    useDeployTasksStore.getState().retryUpload('t1')
+    // 无原始表单（如页面刷新降级）时不动原任务
+    expect(useDeployTasksStore.getState().tasks.t1).toBeDefined()
   })
 })

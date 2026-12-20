@@ -1,4 +1,5 @@
 from database.db_models.meta_model import Algorithm
+import asyncio
 from fastapi import APIRouter, Depends, Header, HTTPException, status, UploadFile, File, Form
 from fastapi.responses import StreamingResponse, JSONResponse
 from sqlalchemy.orm import Session
@@ -18,8 +19,9 @@ from api.routes.auth import get_current_user
 from storage.algorithm_deploy_service import get_deploy_service, BuildInProgressError
 from storage.edge_package_builder import extract_edge_packages, register_edge_packages
 from storage.minio_client import MinioClient, get_minio_client, minio_client
-from typing import BinaryIO, List, Optional
+from typing import BinaryIO, List, Optional, Tuple
 from starlette.concurrency import run_in_threadpool
+import bisect
 import json
 import logging
 import os
@@ -42,6 +44,88 @@ MAX_ALGORITHM_PACKAGE_SIZE = 1024 * 1024 * 1024
 # 分片上传配置：每片 4MB（前端同步），服务端单块放宽到 16MB 以兼容不同分片大小
 MAX_UPLOAD_CHUNK_SIZE = 16 * 1024 * 1024
 MAX_UPLOAD_CHUNKS = 4096
+
+
+class _ChunkConcatReader:
+    """把有序分片文件拼接成单个可 seek 的只读流。
+
+    分片合并的传统做法是先全量写 .combined.zip 再读出上传 MinIO，
+    1GB 级包要多付一整轮磁盘写 + 读；本读取器按需从分片读出，
+    MinIO put_object 与 ZipFile 解析（seek/tell）都能直接使用。
+    """
+
+    def __init__(self, parts: List[Tuple[Path, int]], total: int):
+        self._parts = parts  # [(路径, 字节数)]，顺序即拼接顺序
+        self._starts = [sum(s for _, s in parts[:i]) for i in range(len(parts))]
+        self._total = total
+        self._pos = 0
+        self._fh: Optional[BinaryIO] = None
+        self._fh_path: Optional[Path] = None
+
+    def seekable(self) -> bool:
+        return True
+
+    def readable(self) -> bool:
+        return True
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        if whence == 0:  # SEEK_SET
+            pos = offset
+        elif whence == 1:  # SEEK_CUR
+            pos = self._pos + offset
+        elif whence == 2:  # SEEK_END
+            pos = self._total + offset
+        else:
+            raise ValueError(f"invalid whence: {whence}")
+        self._pos = max(0, min(int(pos), self._total))
+        self._close()
+        return self._pos
+
+    def tell(self) -> int:
+        return self._pos
+
+    def _close(self) -> None:
+        if self._fh is not None:
+            try:
+                self._fh.close()
+            except Exception:
+                pass
+            self._fh = None
+            self._fh_path = None
+
+    def _open_at(self, pos: int) -> BinaryIO:
+        """打开 pos 所在分片并定位到句柄内偏移。"""
+        index = bisect.bisect_right(self._starts, pos) - 1
+        path, _size = self._parts[index]
+        if self._fh is None or self._fh_path != path:
+            self._close()
+            self._fh = open(path, "rb")
+            self._fh_path = path
+        self._fh.seek(pos - self._starts[index])
+        return self._fh
+
+    def read(self, size: int = -1) -> bytes:
+        if self._pos >= self._total:
+            return b""
+        remaining = (
+            self._total - self._pos
+            if size is None or size < 0
+            else min(size, self._total - self._pos)
+        )
+        out = bytearray()
+        while remaining > 0:
+            fh = self._open_at(self._pos)
+            chunk = fh.read(remaining)
+            if not chunk:
+                # 分片字节数在建表前已 stat 校验，这里属于异常兜底
+                raise IOError(f"分片读取提前结束（pos={self._pos}）")
+            out.extend(chunk)
+            self._pos += len(chunk)
+            remaining -= len(chunk)
+        return bytes(out)
+
+    def close(self) -> None:
+        self._close()
 UPLOAD_CHUNK_ROOT = Path(tempfile.gettempdir()) / "green_tracker_upload_chunks"
 _UPLOAD_ID_RE = re.compile(r"^[0-9a-fA-F-]{32,36}$")
 UPLOAD_CHUNK_TTL_SECONDS = 24 * 3600
@@ -526,23 +610,25 @@ async def complete_algorithm_upload(
 
     combined_path = UPLOAD_CHUNK_ROOT / f"{payload.upload_id}.combined.zip"
 
-    def _concat_chunks() -> None:
+    def _validate_parts() -> List[Tuple[Path, int]]:
+        """校验所有分片存在且字节数合计正确，返回有序的 (分片路径, 大小) 列表。"""
+        parts: List[Tuple[Path, int]] = []
         total = 0
-        with open(combined_path, "wb") as out:
-            for index in range(payload.total_chunks):
-                part_path = upload_dir / f"{index:06d}.part"
-                if not part_path.is_file():
-                    raise HTTPException(
-                        status_code=status.HTTP_400_BAD_REQUEST,
-                        detail=f"上传分片不完整：缺少第 {index + 1}/{payload.total_chunks} 片，请重新上传",
-                    )
-                with open(part_path, "rb") as src:
-                    while True:
-                        buf = src.read(1024 * 1024)
-                        if not buf:
-                            break
-                        out.write(buf)
-                        total += len(buf)
+        for index in range(payload.total_chunks):
+            part_path = upload_dir / f"{index:06d}.part"
+            if not part_path.is_file():
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"上传分片不完整：缺少第 {index + 1}/{payload.total_chunks} 片，请重新上传",
+                )
+            size = part_path.stat().st_size
+            if size <= 0:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"第 {index + 1}/{payload.total_chunks} 片为空，请重新上传",
+                )
+            parts.append((part_path, size))
+            total += size
         if total != payload.total_size:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -551,41 +637,34 @@ async def complete_algorithm_upload(
                     f"预期 {payload.total_size} 字节），请重新上传"
                 ),
             )
+        return parts
 
-    try:
-        await run_in_threadpool(_concat_chunks)
-    except Exception:
-        try:
-            combined_path.unlink(missing_ok=True)
-        except Exception:
-            pass
-        raise
+    parts = await run_in_threadpool(_validate_parts)
 
     success = False
+    # 流式拼接读取器：按序读取分片、直传 MinIO，免去 .combined.zip 全量落盘
+    # （省一次 ~1GB 级的磁盘写 + 读）。ZipFile 解析需要 seek/tell，均已实现。
+    combined_file = _ChunkConcatReader(parts, payload.total_size)
     try:
-        with open(combined_path, "rb") as combined_file:
-            response = await _finalize_algorithm_upload(
-                db=db,
-                current_user=current_user,
-                filename=filename,
-                file_obj=combined_file,
-                file_size=payload.total_size,
-                name=payload.name,
-                description=payload.description,
-                category=payload.category,
-                tags_list=payload.tags or [],
-                version=payload.version,
-                framework=payload.framework,
-                input_type=payload.input_type or "image",
-                output_type=payload.output_type or "json",
-            )
+        response = await _finalize_algorithm_upload(
+            db=db,
+            current_user=current_user,
+            filename=filename,
+            file_obj=combined_file,
+            file_size=payload.total_size,
+            name=payload.name,
+            description=payload.description,
+            category=payload.category,
+            tags_list=payload.tags or [],
+            version=payload.version,
+            framework=payload.framework,
+            input_type=payload.input_type or "image",
+            output_type=payload.output_type or "json",
+        )
         success = True
         return response
     finally:
-        try:
-            combined_path.unlink(missing_ok=True)
-        except Exception:
-            pass
+        combined_file.close()
         if success:
             shutil.rmtree(upload_dir, ignore_errors=True)
 
@@ -765,6 +844,36 @@ async def get_reviews(
         )
         for r in reviews
     ]
+
+
+@router.get("/{algorithm_id}/download/presign")
+async def download_algorithm_presign(
+    algorithm_id: str,
+    db: Session = Depends(get_meta_db)
+):
+    """预签名直连下载：浏览器直连 MinIO（经 Nginx /minio/ 反代），绕过 FastAPI 数据面。
+
+    公开接口（与 /download 一致）；预签名不可用（未配置公网域名/生成失败）时
+    返回 url=null，前端降级走 /download 代理路径。
+    """
+    algorithm = algorithm_service.get_algorithm_by_id(db, algorithm_id)
+    if not algorithm:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="算法不存在"
+        )
+
+    # 计入下载次数：预签名直连绕过了 /download 数据面，计数移到这里
+    algorithm_service.increment_downloads(db, algorithm_id)
+
+    url = minio_client.presigned_download_url(algorithm.minio_path)
+    size = minio_client.stat_object_size(MinioClient.ALGORITHMS_BUCKET, algorithm.minio_path)
+    return {
+        "url": url,
+        "filename": f"{algorithm.name}_v{algorithm.version}.zip",
+        "size": size,
+        "presigned": url is not None,
+    }
 
 
 @router.get("/{algorithm_id}/download")
@@ -990,7 +1099,13 @@ async def stream_build(
         yield frame()
         q = task.subscribe()
         while True:
-            line = await q.get()
+            # 心跳：构建工具长时间无日志（docker pull / pip install 等）时，
+            # 每 10s 发一帧 ping 保活，防止网关读超时把空闲流掐断
+            try:
+                line = await asyncio.wait_for(q.get(), timeout=10.0)
+            except asyncio.TimeoutError:
+                yield _ndjson_line({"type": "ping"})
+                continue
             if line is None:
                 yield frame()
                 break

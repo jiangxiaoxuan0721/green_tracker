@@ -10,10 +10,13 @@ from typing import Dict, Any, Tuple
 logger = logging.getLogger(__name__)
 
 # 基础镜像映射
+# 注意：onnx 框架不能用不存在的镜像名（曾用 "onnx/onnxruntime:latest"，
+# Docker Hub 无此仓库，构建在 FROM 第一步就失败、秒级报"构建失败"）。
+# 统一用 python:3.11-slim，onnxruntime 作为平台运行时依赖在构建时装入。
 BASE_IMAGES = {
     "pytorch": "pytorch/pytorch:2.0.1-cuda11.7-cudnn8-runtime",
     "tensorflow": "tensorflow/tensorflow:2.13.0-gpu",
-    "onnx": "onnx/onnxruntime:latest",
+    "onnx": "python:3.11-slim",
     "opencv": "python:3.9-slim",
     "python": "python:3.9-slim"
 }
@@ -56,6 +59,12 @@ class DockerfileGenerator:
         # 解析 algorithm.yaml 获取依赖
         requirements = self._parse_requirements(algorithm_dir)
 
+        # 平台保证的服务运行时依赖：基础镜像普遍不含 uvicorn/fastapi，而 CMD
+        # 是 python -m uvicorn src.predict:app —— 缺失会导致容器启动即崩溃、
+        # 无限重启（No module named uvicorn）。onnx 框架再代装 onnxruntime：
+        # 算法包的 requirements.txt 通常只列业务依赖，predict.py 却要 import 它。
+        runtime_deps = "uvicorn fastapi onnxruntime" if framework == "onnx" else "uvicorn fastapi"
+
         # 生成 Dockerfile
         dockerfile = f"""# 自动生成的 Dockerfile
 # 算法: {algorithm_uuid}
@@ -70,9 +79,11 @@ WORKDIR /app
 ENV PYTHONUNBUFFERED=1
 
 # 安装系统依赖
+# libgl1：Debian bookworm（python:3.11-slim）已移除 libgl1-mesa-glx 旧包名，
+# libgl1 在 bullseye/jammy/bookworm 均可用
 RUN apt-get update && apt-get install -y \\
     curl \\
-    libgl1-mesa-glx \\
+    libgl1 \\
     libglib2.0-0 \\
     && rm -rf /var/lib/apt/lists/*
 
@@ -80,7 +91,8 @@ RUN apt-get update && apt-get install -y \\
 COPY . /app/
 
 # 安装 Python 依赖
-RUN if [ -f /app/requirements.txt ]; then \\
+RUN pip install --no-cache-dir {runtime_deps} && \\
+    if [ -f /app/requirements.txt ]; then \\
     pip install --no-cache-dir -r requirements.txt; \\
     fi
 

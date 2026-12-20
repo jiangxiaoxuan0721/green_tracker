@@ -6,13 +6,23 @@ import { useAuth } from '@/hooks/auth/useAuth'
 import useToast from '@/hooks/useToast'
 import { env } from '@/config/env'
 import { formatFileSize } from '@/utils/format'
-import { PageHeader } from '@/components/ui'
+import { PageHeader, Drawer, DrawerSection, DrawerField } from '@/components/ui'
 import { useDeployTasksStore } from '@/store/useDeployTasksStore'
+import { downloadAlgorithmFile } from '@/services/algorithmDownload'
 import './AlgorithmSquare.css'
 import '../AdditionalStyles.css'
 
 // API 基址：来自唯一出口 config/env.ts（已归一化，不含 /api）
 const API_BASE_URL = env.API_BASE_URL
+
+// 算法部署状态 → 中文展示（卡片与详情抽屉共用）
+const STATUS_LABELS = {
+  running: '运行中',
+  pending: '待部署',
+  building: '构建中',
+  error: '错误',
+  stopped: '已停止',
+}
 
 const AlgorithmSquare = () => {
   const navigate = useNavigate()
@@ -25,6 +35,8 @@ const AlgorithmSquare = () => {
   const [categories, setCategories] = useState([])
   const [showUpload, setShowUpload] = useState(false)
   const [showActionsForAlgorithm, setShowActionsForAlgorithm] = useState(null) // 控制哪个算法显示操作菜单
+  // 算法详情抽屉：当前展示的算法对象（null = 收起）
+  const [detailAlgo, setDetailAlgo] = useState(null)
 
   const submitDeployTask = useDeployTasksStore((s) => s.submit)
 
@@ -103,40 +115,41 @@ const AlgorithmSquare = () => {
     }
   }, [showActionsForAlgorithm])
 
-  // 下载算法 - 使用 fetch API 直接下载，避免 axios blob 处理问题
-  const handleDownload = async (algorithmId) => {
+  // 下载算法 —— 优先预签名直连 MinIO（数据面绕过 FastAPI，只过一层 Nginx），
+  // 30s 无字节判定停滞并自动换新连接重试；超大文件降级原生直链。
+  // 进度写入 downloadProgress 驱动底部进度条：并行下载是先攒内存再保存，
+  // 没有进度反馈时用户会误以为"点击后迟迟没反应"
+  const [downloadProgress, setDownloadProgress] = useState(null)
+  const handleDownload = async (algorithmId, algorithmName) => {
+    let downloadUrl = `${API_BASE_URL}/api/algorithms/${algorithmId}/download`
     try {
-      // 简单直接的下载方法
-      const downloadUrl = `${API_BASE_URL}/api/algorithms/${algorithmId}/download`
-      console.log('下载链接:', downloadUrl)
-      
-      // 方法1：创建一个不可见的a标签进行下载
-      const link = document.createElement('a')
-      link.href = downloadUrl
-      link.setAttribute('download', '') // 告诉浏览器应该下载而不是打开
-      link.style.display = 'none'
-      document.body.appendChild(link)
-      
-      // 触发点击
-      link.click()
-      
-      // 清理
-      setTimeout(() => {
-        if (link.parentNode) {
-          document.body.removeChild(link)
-        }
-      }, 1000)
-      
-      // 显示提示告诉用户查看哪里
-      setTimeout(() => {
-        addToast('下载已开始，请查看浏览器底部下载栏', 'info')
-      }, 500)
-
+      const { data } = await axios.get(`${downloadUrl}/presign`)
+      if (data?.url) downloadUrl = data.url
+    } catch {
+      // 预签名不可用（未配置公网域名等），回退代理下载路径
+    }
+    // 进度节流：并行分块回调密集，200ms 批量刷新足够
+    let lastTs = 0
+    try {
+      const mode = await downloadAlgorithmFile(downloadUrl, {
+        onProgress: (loaded, total) => {
+          const now = Date.now()
+          if (total !== null && now - lastTs < 200 && loaded !== total) return
+          lastTs = now
+          setDownloadProgress({ name: algorithmName, loaded, total })
+        },
+      })
+      setDownloadProgress(null)
+      fetchAlgorithms() // 刷新下载次数显示
+      if (mode === 'native') {
+        addToast('文件较大，已转交浏览器下载栏下载', 'info')
+      } else {
+        addToast('下载完成，请查看浏览器下载内容', 'success')
+      }
     } catch (error) {
+      setDownloadProgress(null)
       console.error('下载失败:', error)
-
-      const fallbackUrl = `${API_BASE_URL}/api/algorithms/${algorithmId}/download`
-      addToast(`下载失败：${error.message || '未知错误'}。可手动复制链接 ${fallbackUrl} 在新标签页打开`, 'error')
+      addToast(`下载失败：${error.message || '未知错误'}。可手动打开 ${downloadUrl} 重试`, 'error')
     }
   }
 
@@ -284,7 +297,11 @@ const AlgorithmSquare = () => {
       ) : (
         <div className="algorithm-grid">
           {algorithms.map(algo => (
-            <div key={algo.id} className="algorithm-card">
+            <div
+              key={algo.id}
+              className="algorithm-card"
+              onClick={() => setDetailAlgo(algo)}
+            >
               <div className="algorithm-card-header">
                 <span className="algorithm-name">{algo.name}</span>
                 <span className="algorithm-version">v{algo.version}</span>
@@ -335,7 +352,10 @@ const AlgorithmSquare = () => {
                 </div>
               </div>
 
-              <div className="algorithm-actions">
+              <div
+                className="algorithm-actions"
+                onClick={(e) => e.stopPropagation()}
+              >
                 {/* 主操作按钮 - 根据状态显示 */}
                 <div className="primary-actions">
                   {algo.status === 'running' ? (
@@ -372,10 +392,10 @@ const AlgorithmSquare = () => {
                   
                   <button
                     className="action-btn secondary"
-                    onClick={() => handleDownload(algo.id)}
+                    onClick={() => handleDownload(algo.id, algo.name)}
                   >
                     <Download size={14} />
-                    本地部署
+                    下载算法
                   </button>
                 </div>
                 
@@ -396,12 +416,12 @@ const AlgorithmSquare = () => {
                         <button
                           className="menu-item"
                           onClick={() => {
-                            handleDownload(algo.id)
+                            handleDownload(algo.id, algo.name)
                             setShowActionsForAlgorithm(null)
                           }}
                         >
                           <Download size={14} />
-                          本地部署
+                          下载算法
                         </button>
                         
                         {/* 所有者专属操作 */}
@@ -484,13 +504,137 @@ const AlgorithmSquare = () => {
 
       {/* 上传弹窗 */}
       {showUpload && (
-        <AlgorithmUploadModal 
+        <AlgorithmUploadModal
           onClose={() => setShowUpload(false)}
           onSuccess={() => {
             setShowUpload(false)
             fetchAlgorithms()
           }}
         />
+      )}
+
+      {/* 下载进度条：并行分块下载先攒内存再保存，无浏览器下载栏反馈 */}
+      {downloadProgress && (
+        <div className="download-progress-chip" role="status">
+          <Download size={14} className="spin" />
+          <span className="download-progress-name">
+            {downloadProgress.name || '算法包'}
+          </span>
+          <div className="download-progress-track">
+            <div
+              className="download-progress-fill"
+              style={{
+                width: downloadProgress.total
+                  ? `${Math.min(100, Math.round((downloadProgress.loaded / downloadProgress.total) * 100))}%`
+                  : '100%',
+              }}
+            />
+          </div>
+          <span className="download-progress-text">
+            {downloadProgress.total
+              ? `${Math.min(100, Math.round((downloadProgress.loaded / downloadProgress.total) * 100))}%`
+              : `${(downloadProgress.loaded / 1048576).toFixed(1)} MB`}
+          </span>
+        </div>
+      )}
+
+      {/* 算法详情抽屉：点击卡片打开；鼠标进入后首次离开 / 点击抽屉外 / Esc 收回 */}
+      {detailAlgo && (
+        <Drawer
+          isOpen
+          onClose={() => setDetailAlgo(null)}
+          title={detailAlgo.name}
+          subtitle={`v${detailAlgo.version} · ${detailAlgo.author_name || '未知作者'}`}
+          width={420}
+          closeOnMouseLeave
+          footer={
+            <>
+              {detailAlgo.status === 'running' ? (
+                <button
+                  className="action-btn primary"
+                  onClick={() => handleUseOnline(detailAlgo)}
+                >
+                  <Play size={14} />
+                  在线使用
+                </button>
+              ) : (detailAlgo.status === 'pending' || detailAlgo.status === 'error' || detailAlgo.status === 'stopped') && user?.id === detailAlgo.author_id ? (
+                <button
+                  className="action-btn primary"
+                  onClick={() => handleBuild(detailAlgo.id, detailAlgo.name)}
+                >
+                  <PlayCircle size={14} />
+                  {detailAlgo.status === 'stopped' ? '启动' : '提交构建'}
+                </button>
+              ) : detailAlgo.status === 'building' && user?.id === detailAlgo.author_id ? (
+                <button className="action-btn primary" disabled>
+                  <RotateCw size={14} className="spin" />
+                  构建中...
+                </button>
+              ) : (
+                <button
+                  className="action-btn primary"
+                  onClick={() => handleUseOnline(detailAlgo)}
+                  disabled={detailAlgo.status !== 'running'}
+                >
+                  <Play size={14} />
+                  在线使用
+                </button>
+              )}
+              <button
+                className="action-btn secondary"
+                onClick={() => handleDownload(detailAlgo.id, detailAlgo.name)}
+              >
+                <Download size={14} />
+                下载算法
+              </button>
+            </>
+          }
+        >
+          <DrawerSection title="基本信息">
+            <DrawerField
+              label="状态"
+              value={STATUS_LABELS[detailAlgo.status] || detailAlgo.status}
+            />
+            {detailAlgo.category && (
+              <DrawerField label="分类" value={detailAlgo.category} />
+            )}
+            {detailAlgo.framework && (
+              <DrawerField label="框架" value={detailAlgo.framework} />
+            )}
+            {detailAlgo.file_size ? (
+              <DrawerField label="包大小" value={formatFileSize(detailAlgo.file_size)} />
+            ) : null}
+            {detailAlgo.created_at && (
+              <DrawerField
+                label="创建时间"
+                value={new Date(detailAlgo.created_at).toLocaleString('zh-CN')}
+              />
+            )}
+          </DrawerSection>
+
+          <DrawerSection title="描述">
+            <p className="drawer-description">
+              {detailAlgo.description || '暂无描述'}
+            </p>
+          </DrawerSection>
+
+          {detailAlgo.tags?.length > 0 && (
+            <DrawerSection title="标签">
+              <div className="algorithm-meta">
+                {detailAlgo.tags.map((tag, idx) => (
+                  <span key={idx} className="algorithm-tag">{tag}</span>
+                ))}
+              </div>
+            </DrawerSection>
+          )}
+
+          <DrawerSection title="使用统计">
+            <DrawerField label="下载次数" value={detailAlgo.downloads ?? 0} />
+            {detailAlgo.rating && (
+              <DrawerField label="评分" value={detailAlgo.rating} />
+            )}
+          </DrawerSection>
+        </Drawer>
       )}
 
       </div>
