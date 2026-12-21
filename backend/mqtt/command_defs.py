@@ -5,6 +5,13 @@ MQTT 控制台（/api/mqtt/devices/{id}/commands）与设备控制接口
 （/api/device-commands）共用这一份定义，避免两处维护产生偏差。
 
 设备端只需返回命令 ID 列表，展示信息（label/icon/是否二次确认）由云端查表补齐。
+
+契约 C3 v1.1（点名加载）：混合版本机群用设备 list_commands 返回的 commands 区分版本，
+含 list_algorithms 的是新契约客户端，不含的仍按下发 {arch, precision, backend?} 的旧契约处理。
+
+params_schema 只登记必填参数：控制台把表里的每个键都渲染为必填输入，未填满时禁止发送。
+可选参数（list_models.algorithm_id、load_model.timeout、unload_model.model）只在 C3 契约中约定，
+下发方按需填入 params，不在这里登记，否则会被误判为必填。
 """
 
 # 命令定义表：命令 ID -> 展示信息
@@ -55,23 +62,29 @@ COMMAND_DEFS: dict = {
         "require_confirm": False,
         "hidden": True
     },
-    # ===== 边缘推理指令（契约 C3，任务书 A 任务 4）=====
+    # ===== 边缘推理指令（契约 C3 v1.1，任务书 A 任务 4）=====
+    "list_algorithms": {
+        "label": "算法列表",
+        "description": "透传云端 /api/algorithms/edge/list 获取算法清单，云端不可达时报错",
+        "icon": "layers",
+        "require_confirm": False
+    },
     "list_models": {
         "label": "已装模型列表",
-        "description": "查询边缘设备本地已安装的模型与当前加载状态",
+        "description": "查询跨全部算法已安装的模型规范名、加载状态（loaded[]）与云端清单；可按算法过滤",
         "icon": "box",
         "require_confirm": False
     },
     "load_model": {
         "label": "加载模型",
-        "description": "加载指定架构与精度的模型作为当前推理引擎",
+        "description": "按完整规范名 {算法ID}/{架构}/{精度} 点名加载，无缺省回退；未安装时按该算法清单下载校验后加载",
         "icon": "cpu",
         "require_confirm": False,
-        "params_schema": {"arch": "string", "precision": "string", "backend": "string"}
+        "params_schema": {"model": "string"}
     },
     "unload_model": {
         "label": "卸载模型",
-        "description": "卸载当前加载的模型，释放推理资源",
+        "description": "卸载指定规范名的模型，缺省 model 时卸载当前活动模型",
         "icon": "x-circle",
         "require_confirm": True
     },
