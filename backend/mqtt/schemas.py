@@ -79,6 +79,11 @@ class SupportedCommand(BaseModel):
     icon: str = Field("terminal", description="前端图标提示，如 terminal / zap / sliders / rotate-cw / info")
     require_confirm: bool = Field(False, description="是否需要二次确认")
     params_schema: Optional[Dict[str, Any]] = Field(None, description="参数 schema（如有）")
+    # JSON Schema：来自设备 list_commands 的 specs[].parameters（契约 C3 v1.1），
+    # 旧客户端无 specs 时由云端从扁平 params_schema 合成，前端统一按 Schema 渲染
+    parameters: Optional[Dict[str, Any]] = Field(None, description="参数 JSON Schema（如有）")
+    # 云端未登记且设备未声明 parameters 的第三方指令：接受任意 JSON 对象参数
+    allow_json: bool = Field(False, description="是否接受任意 JSON 对象参数")
 
 
 class DeviceCommandsResponse(BaseModel):

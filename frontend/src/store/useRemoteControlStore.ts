@@ -11,7 +11,7 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 
-export type JournalStatus = 'pending' | 'acknowledged' | 'timeout' | 'error'
+export type JournalStatus = 'pending' | 'acknowledged' | 'failed' | 'timeout' | 'error'
 
 export interface JournalEntry {
   id: string

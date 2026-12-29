@@ -75,6 +75,10 @@ export interface SupportedCommand {
   icon: string;
   require_confirm: boolean;
   params_schema?: Record<string, any> | null;
+  /** 设备 list_commands specs[].parameters（JSON Schema）；旧客户端由云端从扁平表合成 */
+  parameters?: Record<string, any> | null;
+  /** 云端未登记且无 Schema 的第三方指令：接受任意 JSON 对象参数 */
+  allow_json?: boolean;
 }
 
 export interface DeviceCommandsResponse {
