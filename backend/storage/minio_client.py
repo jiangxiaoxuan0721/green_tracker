@@ -25,9 +25,15 @@ class MinioClient:
     # MinIO 配置
     MINIO_ENDPOINT = os.getenv("MINIO_ENDPOINT", "localhost")
     MINIO_PORT = os.getenv("MINIO_PORT", "9100")
+    # 后端内部读写优先走内网/本机地址，避免绕公网域名造成带宽自竞争与首包抖动
+    MINIO_INTERNAL_ENDPOINT = os.getenv("MINIO_INTERNAL_ENDPOINT") or MINIO_ENDPOINT
+    MINIO_INTERNAL_PORT = os.getenv("MINIO_INTERNAL_PORT") or MINIO_PORT
     MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY")
     MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY")
     MINIO_SECURE = os.getenv("MINIO_SECURE", "false").lower() == "true"
+    # 预签名专用公网 host（不带端口/协议）：必须与浏览器实际访问的 Host 一致，
+    # 即 Nginx 反代 /minio/ 时透传的 $host。缺省回退 MINIO_ENDPOINT（需为公网域名）。
+    MINIO_PUBLIC_ENDPOINT = os.getenv("MINIO_PUBLIC_ENDPOINT", "")
 
     def __init__(self):
         """初始化 MinIO 客户端"""
@@ -35,16 +41,21 @@ class MinioClient:
             from minio import Minio
 
             self._client = Minio(
-                f"{self.MINIO_ENDPOINT}:{self.MINIO_PORT}",
+                f"{self.MINIO_INTERNAL_ENDPOINT}:{self.MINIO_INTERNAL_PORT}",
                 access_key=self.MINIO_ACCESS_KEY,
                 secret_key=self.MINIO_SECRET_KEY,
                 secure=self.MINIO_SECURE
             )
+            # 预签名客户端：绑定公网 host（浏览器侧地址），延迟创建
+            self._presign_client = None
 
             # 确保算法存储桶存在
             self._ensure_bucket_exists(self.ALGORITHMS_BUCKET)
 
-            logger.info(f"算法存储 MinIO 客户端初始化成功 - 存储桶: {self.ALGORITHMS_BUCKET}")
+            logger.info(
+                f"算法存储 MinIO 客户端初始化成功 - endpoint={self.MINIO_INTERNAL_ENDPOINT}:"
+                f"{self.MINIO_INTERNAL_PORT}, 存储桶: {self.ALGORITHMS_BUCKET}"
+            )
 
         except ImportError:
             logger.error("未安装 minio 库")
@@ -160,7 +171,20 @@ class MinioClient:
         """
         try:
             from datetime import timedelta
-            url = self._client.presigned_get_object(
+            # 预签名 URL 给外部访问时使用对外端点；与内部端点相同时复用客户端
+            signer = self._client
+            if (
+                self.MINIO_INTERNAL_ENDPOINT != self.MINIO_ENDPOINT
+                or self.MINIO_INTERNAL_PORT != self.MINIO_PORT
+            ):
+                from minio import Minio
+                signer = Minio(
+                    f"{self.MINIO_ENDPOINT}:{self.MINIO_PORT}",
+                    access_key=self.MINIO_ACCESS_KEY,
+                    secret_key=self.MINIO_SECRET_KEY,
+                    secure=self.MINIO_SECURE,
+                )
+            url = signer.presigned_get_object(
                 bucket_name=bucket,
                 object_name=object_name,
                 expires=timedelta(seconds=expires)
@@ -174,7 +198,9 @@ class MinioClient:
         self,
         bucket: str,
         object_name: str,
-        chunk_size: int = 1024 * 1024,
+        # 4MB：proxy_buffering off 时 Nginx 逐块转发，块越大 syscall/事件循环
+        # 调度次数越少，大文件下载吞吐越高
+        chunk_size: int = 4 * 1024 * 1024,
         offset: int = 0,
         length: int = 0,
     ) -> Iterator[bytes]:
@@ -209,6 +235,66 @@ class MinioClient:
         except Exception as e:
             logger.warning(f"stat_object 失败 {bucket}/{object_name}: {e}")
             return None
+
+    def presigned_download_url(
+        self, object_name: str, expires_seconds: int = 7200
+    ) -> Optional[str]:
+        """生成浏览器直连 MinIO 的预签名下载 URL（数据面绕过 FastAPI）。
+
+        - 签名 Host 使用公网域名（与 Nginx proxy_set_header Host $host 一致），
+          数据经 Nginx /minio/ 反代到本机 MinIO，只过一层 Nginx，不再经过 Python
+        - Range 请求无需参与签名，前端的并行分块下载照常可用
+        - 仅在配置了公网域名时可用（localhost/127.0.0.1 场景返回 None，调用方降级）
+        - 失败返回 None，调用方降级走代理下载路径
+        """
+        try:
+            from datetime import timedelta
+
+            client = self._get_presign_client()
+            if client is None:
+                return None
+            url = client.presigned_get_object(
+                self.ALGORITHMS_BUCKET, object_name,
+                expires=timedelta(seconds=expires_seconds),
+            )
+            return self._to_public_url(url)
+        except Exception as e:
+            logger.warning(f"生成预签名 URL 失败 {object_name}: {e}")
+            return None
+
+    def _get_presign_client(self):
+        """预签名专用客户端：绑定公网 host（443/https，经 Nginx 反代）"""
+        if self._presign_client is not None:
+            return self._presign_client
+        host = (self.MINIO_PUBLIC_ENDPOINT or self.MINIO_ENDPOINT or "").strip()
+        hostname = host.split(":", 1)[0].strip().lower()
+        if not host or hostname in ("localhost", "127.0.0.1", "::1"):
+            logger.info("未配置 MinIO 公网域名，预签名直连下载不可用（降级代理下载）")
+            return None
+        from minio import Minio
+
+        self._presign_client = Minio(
+            host,
+            access_key=self.MINIO_ACCESS_KEY,
+            secret_key=self.MINIO_SECRET_KEY,
+            secure=True,
+            # 指定 region 跳过 presign 时的 GetBucketLocation 网络查询
+            #（该查询打到 Nginx 会拿到 HTML 而报 XML 解析错误）；
+            # MinIO 默认 region 即 us-east-1，签名校验一致
+            region="us-east-1",
+        )
+        return self._presign_client
+
+    def _to_public_url(self, url: str) -> str:
+        """把预签名 URL 改写为走 Nginx /minio/ 反代的浏览器地址。
+
+        签名只覆盖 MinIO 收到的路径（/桶名/对象名）与 query，
+        Nginx 前缀 /minio 不参与签名，因此改写安全。
+        """
+        from urllib.parse import urlsplit, urlunsplit
+
+        parts = urlsplit(url)
+        return urlunsplit((parts.scheme, parts.netloc, "/minio" + parts.path, parts.query, ""))
 
     def list_object_sizes(self, bucket: str, prefix: str = "") -> list[dict]:
         """

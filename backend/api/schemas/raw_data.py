@@ -6,6 +6,13 @@ from datetime import datetime
 VALID_DATA_TYPES = {"environmental", "soil", "file"}
 
 
+class FreeTagInput(BaseModel):
+    """上传时携带的自由文本标签（不依赖标签组体系，适合设备端）"""
+    tag_category: str = Field(..., description="标签类别，如：病虫害")
+    tag_value: str = Field(..., description="标签值，如：蚜虫")
+    confidence: Optional[float] = Field(None, description="置信度（0-1）")
+
+
 class RawDataRequest(BaseModel):
     """原始数据请求模型"""
     session_id: str = Field(..., description="采集会话ID")
@@ -28,6 +35,9 @@ class RawDataRequest(BaseModel):
     is_valid: Optional[bool] = Field(True, description="是否有效")
     validation_notes: Optional[str] = Field(None, description="验证备注")
     capture_time: Optional[datetime] = Field(None, description="采集时间")
+    # 上传时直接给数据打标（一条数据可挂多个标签）；两种形式可同时使用
+    tag_ids: Optional[List[str]] = Field(None, description="标签组体系中的标签ID列表")
+    tags: Optional[List[FreeTagInput]] = Field(None, description="自由文本标签列表")
 
     @field_validator("data_type")
     @classmethod
@@ -161,6 +171,7 @@ class RawDataListResponse(BaseModel):
 
 
 __all__ = [
+    "FreeTagInput",
     "RawDataRequest",
     "RawDataTagRequest",
     "ProcessingStatusRequest",

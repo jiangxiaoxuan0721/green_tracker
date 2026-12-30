@@ -173,7 +173,8 @@
 .cmd-jl-pending { border-left-color: var(--warning-color); }
 .cmd-jl-acknowledged { border-left-color: var(--success-color); }
 .cmd-jl-timeout,
-.cmd-jl-error { border-left-color: var(--error-color); }
+.cmd-jl-error,
+.cmd-jl-failed { border-left-color: var(--error-color); }
 
 .cmd-jl-line {
   display: flex;
@@ -242,7 +243,8 @@
   color: var(--success-color);
 }
 .cmd-jl-status-timeout,
-.cmd-jl-status-error {
+.cmd-jl-status-error,
+.cmd-jl-status-failed {
   background: rgba(var(--error-color-rgb), 0.1);
   color: var(--error-color);
 }
@@ -541,4 +543,74 @@
 @keyframes spin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
+}
+
+/* 执行失败：设备返回 success=false 的中文错误顶显 */
+.cmd-jl-out--failed {
+  background: rgba(var(--error-color-rgb, 220, 38, 38), 0.08);
+  color: var(--error-color, #dc2626);
+  white-space: pre-wrap;
+}
+
+/* 无参数指令的只读提示行（约定：参数 | 该指令无需参数，直接执行即可） */
+.cmd-param-hint {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 6px;
+  border: 1px dashed var(--border-color);
+  border-radius: var(--radius-sm);
+  font-size: 0.6875rem;
+  color: var(--text-muted);
+  background: var(--bg-subtle);
+}
+.cmd-param-hint-key {
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.025em;
+  flex-shrink: 0;
+}
+.cmd-param-hint-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 必填标记 */
+.cmd-param-required {
+  margin-left: 2px;
+  color: var(--error-color, #dc2626);
+  font-weight: 600;
+}
+
+/* object/array 参数的 JSON 输入框 */
+.cmd-param-json {
+  resize: vertical;
+  line-height: 1.4;
+}
+
+/* load_model 规范名回填按钮 */
+.cmd-model-load {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  align-self: flex-start;
+  margin-top: 2px;
+  padding: 2px 6px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.625rem;
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s;
+}
+.cmd-model-load:hover:not(:disabled) {
+  color: var(--primary-color);
+  border-color: var(--primary-color);
+}
+.cmd-model-load:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }

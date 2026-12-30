@@ -114,6 +114,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     print(f"[后端Main] 请求验证失败: {exc.errors()}")
     
     error_details = []
+    detail = []
     for error in exc.errors():
         error_details.append({
             "field": " -> ".join(str(loc) for loc in error["loc"]),
@@ -121,12 +122,19 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
             "type": error["type"],
             "input": error.get("input", None)
         })
-    
+        # 兼容 FastAPI 默认 detail 结构，前端 errMsg 会读取 detail[0].msg
+        detail.append({
+            "loc": list(error["loc"]),
+            "msg": error["msg"],
+            "type": error["type"],
+        })
+
     return JSONResponse(
         status_code=422,
         content={
             "code": 422,
             "message": "请求验证失败",
+            "detail": detail,
             "details": error_details,
             "error_count": len(error_details)
         }

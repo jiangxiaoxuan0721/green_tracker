@@ -41,6 +41,8 @@ type DrawerProps = {
   children?: React.ReactNode
   footer?: React.ReactNode
   width?: number
+  /** 鼠标进入抽屉区域后，首次离开即收回 */
+  closeOnMouseLeave?: boolean
 }
 
 type DrawerFieldProps = {

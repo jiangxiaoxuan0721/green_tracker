@@ -145,6 +145,8 @@ def create_user_database(user_id: str, database_host: str = None, database_port:
                 DeviceCommand,
                 DeviceKeyBinding,
                 DataProcessing,
+                AnnotationTagGroup, AnnotationTag, AnnotationJob,
+                AnnotationBundle, Annotation, AiPreprocessTask, AutoTagTask,
             )
 
             table_models = {
@@ -157,6 +159,14 @@ def create_user_database(user_id: str, database_host: str = None, database_port:
                 'device_commands': DeviceCommand,
                 'device_key_bindings': DeviceKeyBinding,
                 'data_processing': DataProcessing,
+                # 数据标注模块与算法打标任务
+                'annotation_tag_groups': AnnotationTagGroup,
+                'annotation_tags': AnnotationTag,
+                'annotation_jobs': AnnotationJob,
+                'annotation_bundles': AnnotationBundle,
+                'annotations': Annotation,
+                'ai_preprocess_tasks': AiPreprocessTask,
+                'auto_tag_tasks': AutoTagTask,
             }
             missing_tables = [name for name in table_models if name not in existing_tables]
 

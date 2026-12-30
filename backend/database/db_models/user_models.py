@@ -3,7 +3,7 @@
 这些模型用于每个用户的独立数据库中
 """
 
-from sqlalchemy import Column, String, Boolean, Integer, Float, DateTime, Text, ForeignKey, Index, JSON, ARRAY, UniqueConstraint
+from sqlalchemy import Column, String, Boolean, Integer, Float, DateTime, Text, ForeignKey, Index, JSON, ARRAY, UniqueConstraint, text
 from sqlalchemy.orm import declarative_base, relationship
 from geoalchemy2 import Geometry
 from datetime import datetime
@@ -183,7 +183,12 @@ class RawData(UserBase):
 
 class RawDataTag(UserBase):
     """
-    原始数据标签表 - 存储原始数据的标签信息
+    原始数据标签表 - 一条原始数据的全部标签（一条数据可挂多个标签）
+
+    数据管理 / 数据分析 / 导出统一读这张表。两类来源：
+    - 自由文本标签：只填 tag_category / tag_value（边缘推理上报、设备上传）
+    - 标签组体系标签：同时填 tag_id / group_id，tag_category / tag_value 为
+      「组名 / 标签名」的冗余副本，供展示、筛选与导出；标签改名时同步更新
     """
     __tablename__ = "raw_data_tags"
 
@@ -193,16 +198,25 @@ class RawDataTag(UserBase):
     tag_value = Column(Text, nullable=False, comment="标签值：蚜虫/缺氮/开花期等")
     confidence = Column(Float, nullable=True, comment="置信度（0-1）")
     source = Column(Text, nullable=False, default='manual', comment="标注来源：manual/ai/reviewed")
+    tag_id = Column(String(36), ForeignKey('annotation_tags.id', ondelete='CASCADE'),
+                    nullable=True, index=True, comment="标签组体系中的标签ID；自由文本标签为空")
+    group_id = Column(String(36), ForeignKey('annotation_tag_groups.id', ondelete='CASCADE'),
+                      nullable=True, comment="所属标签组ID；自由文本标签为空")
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow, comment="创建时间")
 
     # 关系
     raw_data = relationship("RawData", back_populates="tags")
+    tag = relationship("AnnotationTag", lazy="joined")
+    group = relationship("AnnotationTagGroup", lazy="joined")
 
     __table_args__ = (
         Index('idx_raw_data_tags_raw_data_id', 'raw_data_id'),
         Index('idx_raw_data_tags_category', 'tag_category'),
         Index('idx_raw_data_tags_value', 'tag_value'),
         Index('idx_raw_data_tags_category_value', 'tag_category', 'tag_value'),
+        # 同一条数据上同一个标签只保留一行；自由文本标签（tag_id 为空）不受约束
+        Index('uniq_raw_data_tags_raw_tag', 'raw_data_id', 'tag_id',
+              unique=True, postgresql_where=text('tag_id IS NOT NULL')),
         {'comment': '原始数据标签表'}
     )
 
@@ -570,3 +584,40 @@ class AiPreprocessTask(UserBase):
 
     def __repr__(self):
         return f"<AiPreprocessTask(id={self.id}, job={self.job_id}, status={self.status})>"
+
+
+class AutoTagTask(UserBase):
+    """
+    云端算法打标任务 - 用算法广场中运行中的算法对数据包逐个推理。
+
+    置信度不低于阈值的写入标签（source='ai'）；低于阈值的不写标签，
+    候选记在数据包 extra_meta.ai 中留给人工复核。
+    """
+    __tablename__ = "auto_tag_tasks"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()), comment="任务ID")
+    algorithm_id = Column(String(36), nullable=False, comment="算法ID（平台 algorithms 表）")
+    algorithm_name = Column(Text, nullable=True, comment="算法名称快照")
+    tag_group_id = Column(String(36), ForeignKey('annotation_tag_groups.id', ondelete='CASCADE'),
+                          nullable=False, comment="结果写入的标签组")
+    threshold = Column(Float, nullable=False, default=0.8, comment="置信度阈值（0-1）")
+    auto_accept = Column(Boolean, nullable=False, default=True, comment="达到阈值的数据包是否自动标记为已完成")
+    scope = Column(JSON, nullable=False, default=dict, comment="范围：{job_id} 或 {session_ids, subject_subtypes}")
+    mapping = Column(JSON, nullable=False, default=dict, comment="算法类别名 → 标签ID")
+    status = Column(String(20), nullable=False, default='pending', index=True,
+                    comment="任务状态：pending/running/completed/failed/cancelled")
+    total = Column(Integer, nullable=False, default=0, comment="待处理数据包总数")
+    done = Column(Integer, nullable=False, default=0, comment="已处理数")
+    auto_tagged = Column(Integer, nullable=False, default=0, comment="达到阈值并写入标签的数量")
+    need_review = Column(Integer, nullable=False, default=0, comment="低于阈值转人工复核的数量")
+    failed = Column(Integer, nullable=False, default=0, comment="处理失败的数量")
+    error = Column(Text, nullable=True, comment="整体失败原因")
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow, comment="创建时间")
+    finished_at = Column(DateTime, nullable=True, comment="结束时间")
+
+    __table_args__ = (
+        {'comment': '云端算法打标任务表'}
+    )
+
+    def __repr__(self):
+        return f"<AutoTagTask(id={self.id}, algorithm={self.algorithm_id}, status={self.status})>"

@@ -1,0 +1,202 @@
+/* ChartCard 组件样式 - 通用图表卡片外壳（可点击放大） */
+
+/* ── 4 列网格占位 ── */
+.chart-card-span-1 { grid-column: span 1; }
+.chart-card-span-2 { grid-column: span 2; }
+.chart-card-span-3 { grid-column: span 3; }
+.chart-card-span-4 { grid-column: span 4; }
+
+/* 可点击放大的外壳 */
+.chart-card-shell {
+  position: relative;
+  min-width: 0;
+  outline: none;
+}
+
+.chart-card-shell.is-expandable {
+  cursor: pointer;
+}
+
+.chart-card-shell:focus-visible {
+  outline: 2px solid var(--primary-color);
+  outline-offset: 2px;
+  border-radius: var(--radius-md);
+}
+
+.chart-card-shell.is-expandable:hover .chart-card {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-hover);
+  border-color: var(--border-light);
+}
+
+.chart-card-shell.is-expandable:hover .chart-card-expand-icon {
+  opacity: 1;
+}
+
+/* 图表卡片 */
+.chart-card {
+  padding: var(--spacing-sm);
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.chart-card .card-content {
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.chart-card-header {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  margin-bottom: var(--spacing-xs);
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--border-light);
+}
+
+.chart-card-heading {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.chart-card-header h3 {
+  margin: 0;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chart-card-desc {
+  margin: 0;
+  font-size: 0.6875rem;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chart-card-unit {
+  font-size: 0.6875rem;
+  color: var(--text-muted);
+  background: var(--bg-subtle);
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  flex-shrink: 0;
+}
+
+/* 右侧操作区（下拉 / 按钮等） */
+.chart-card-extra {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+}
+
+.chart-card-select {
+  padding: 1px var(--spacing-xs);
+  border: 1px solid var(--border-medium);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.chart-card-select:focus-visible {
+  outline: none;
+  border-color: var(--border-focus);
+}
+
+.chart-card-expand-icon {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.chart-container {
+  flex: 1;
+  min-height: 0;
+}
+
+/* 加载态 */
+.chart-card.is-loading {
+  opacity: 0.75;
+}
+
+.chart-card-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--spacing-sm);
+  min-height: 96px;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+
+.chart-card-spinner {
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--border-medium);
+  border-top-color: var(--primary-color);
+  border-radius: 50%;
+  animation: chart-card-spin 0.8s linear infinite;
+}
+
+@keyframes chart-card-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* 空态 */
+.chart-card-empty-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 96px;
+  padding: var(--spacing-sm) var(--spacing-md);
+  color: var(--text-muted);
+}
+
+.chart-card-empty-state p {
+  margin: 0;
+  font-size: 0.8125rem;
+  text-align: center;
+}
+
+/* 响应式：与页面 charts-grid 的列数保持一致 */
+@media (max-width: 1440px) {
+  .chart-card-span-3,
+  .chart-card-span-4 {
+    grid-column: span 3;
+  }
+}
+
+@media (max-width: 1024px) {
+  .chart-card-span-2,
+  .chart-card-span-3,
+  .chart-card-span-4 {
+    grid-column: span 2;
+  }
+}
+
+@media (max-width: 768px) {
+  .chart-card-span-1,
+  .chart-card-span-2,
+  .chart-card-span-3,
+  .chart-card-span-4 {
+    grid-column: span 1;
+  }
+}

@@ -7,7 +7,7 @@ import './CommandConsole.css'
 import {
   Terminal, Send, Zap, Sliders, RotateCw, Info,
   CheckCircle2, XCircle, Clock, ChevronDown, AlertTriangle, Loader2, Trash2,
-  ShieldAlert, ShieldCheck,
+  ShieldAlert, ShieldCheck, Box,
 } from 'lucide-react'
 
 const POLL_INTERVAL = 2000
@@ -64,15 +64,6 @@ const formatTime = (iso) => {
   } catch { return iso }
 }
 
-const formatResponse = (data) => {
-  if (!data) return '(空)'
-  try {
-    return JSON.stringify(data, null, 2)
-  } catch {
-    return String(data)
-  }
-}
-
 // shell 回显：设备多半返回 { stdout, stderr, exit_code }，直接铺文本比 JSON 可读
 const formatShellOutput = (data) => {
   if (!data) return '(空)'
@@ -83,7 +74,7 @@ const formatShellOutput = (data) => {
   const shell = data.result && typeof data.result === 'object' ? data.result : data
   const { stdout, stderr, output, exit_code: exitCode } = shell
   if (stdout === undefined && stderr === undefined && output === undefined) {
-    return formatResponse(data)
+    return formatYaml(data)
   }
   const parts = []
   if (stdout !== undefined) parts.push(stdout)
@@ -93,30 +84,131 @@ const formatShellOutput = (data) => {
   return parts.join('\n').trim() || '(空输出)'
 }
 
+// ── 参数表单：由 JSON Schema 驱动（契约 C3 v1.1 specs[].parameters，与设备端 MCP inputSchema 同源）──
+// mode: 'schema' = JSON Schema 表单；'flat' = 旧扁平 params_schema 回退（全部必填）；
+// 'json' = 无 Schema 第三方指令的 JSON 输入兜底；'none' = 无参数（只读提示行）
+const extractFields = (cmd) => {
+  if (cmd?.parameters && typeof cmd.parameters === 'object') {
+    const props = cmd.parameters.properties || {}
+    const required = Array.isArray(cmd.parameters.required) ? cmd.parameters.required : []
+    return {
+      mode: 'schema',
+      fields: Object.entries(props).map(([name, prop]) => ({
+        name,
+        type: prop?.type || 'string',
+        required: required.includes(name),
+        description: prop?.description || '',
+      })),
+    }
+  }
+  if (cmd?.params_schema && Object.keys(cmd.params_schema).length > 0) {
+    return {
+      mode: 'flat',
+      fields: Object.entries(cmd.params_schema).map(([name, type]) => ({
+        name,
+        type,
+        required: true,
+        description: '',
+      })),
+    }
+  }
+  if (cmd?.allow_json) return { mode: 'json', fields: [] }
+  return { mode: 'none', fields: [] }
+}
+
+const defaultParamValue = () => ''
+
+// 将表单值转换为正确的类型；转换失败（非法 JSON / 非法数字）返回 undefined
+const castParamValue = (field, raw) => {
+  if (raw === '' || raw === null || raw === undefined) return undefined
+  switch (field.type) {
+    case 'number':
+    case 'integer': {
+      const n = Number(raw)
+      return Number.isNaN(n) ? undefined : n
+    }
+    case 'boolean':
+      return raw === 'true' || raw === true
+    case 'object':
+    case 'array':
+      try { return JSON.parse(raw) } catch { return undefined }
+    default:
+      return raw
+  }
+}
+
+// ── YAML 风格结果渲染（约定：标量 key: value、嵌套缩进、列表「- 」引导且字段对齐、多行字符串「|」块）──
+const isScalar = (v) =>
+  v === null || v === undefined || ['string', 'number', 'boolean'].includes(typeof v)
+
+const formatScalar = (v) => {
+  if (v === null || v === undefined) return 'null'
+  if (typeof v === 'string') return v
+  if (typeof v === 'boolean') return v ? 'true' : 'false'
+  return String(v)
+}
+
+// firstPrefix 是该键首行的前缀（顶层键为缩进，列表对象首键为「- 」），
+// 嵌套内容一律相对所在层级再缩进 2 格
+const renderEntry = (key, value, indent, firstPrefix) => {
+  const nested = '  '.repeat(indent + 1)
+  if (isScalar(value)) {
+    if (typeof value === 'string' && value.includes('\n')) {
+      const block = value.split('\n').map((l) => `${nested}${l}`).join('\n')
+      return `${firstPrefix}${key}: |\n${block}`
+    }
+    return `${firstPrefix}${key}: ${formatScalar(value)}`
+  }
+  if (Array.isArray(value)) {
+    if (value.length === 0) return `${firstPrefix}${key}: []`
+    return `${firstPrefix}${key}:\n${renderYaml(value, indent + 1)}`
+  }
+  if (Object.keys(value).length === 0) return `${firstPrefix}${key}: {}`
+  return `${firstPrefix}${key}:\n${renderYaml(value, indent + 1)}`
+}
+
+const renderListItem = (item, indent) => {
+  const pad = '  '.repeat(indent)
+  if (isScalar(item)) return `${pad}- ${formatScalar(item)}`
+  if (Array.isArray(item)) return `${pad}-\n${renderYaml(item, indent + 1)}`
+  const keys = Object.keys(item)
+  if (keys.length === 0) return `${pad}- {}`
+  const [first, ...rest] = keys
+  // 列表对象：首个字段跟在「- 」后，其余字段与其对齐
+  const lines = [renderEntry(first, item[first], indent, `${pad}- `)]
+  rest.forEach((k) => lines.push(renderEntry(k, item[k], indent + 1, '  '.repeat(indent + 1))))
+  return lines.join('\n')
+}
+
+const renderYaml = (value, indent = 0) => {
+  const pad = '  '.repeat(indent)
+  if (Array.isArray(value)) {
+    if (value.length === 0) return `${pad}[]`
+    return value.map((item) => renderListItem(item, indent)).join('\n')
+  }
+  if (value && typeof value === 'object') {
+    if (Object.keys(value).length === 0) return `${pad}{}`
+    return Object.keys(value).map((k) => renderEntry(k, value[k], indent, pad)).join('\n')
+  }
+  return `${pad}${formatScalar(value)}`
+}
+
+const formatYaml = (data) => {
+  if (data === undefined || data === null || data === '') return '(空)'
+  if (!data || typeof data !== 'object') return String(data)
+  try {
+    return renderYaml(data)
+  } catch {
+    return JSON.stringify(data, null, 2)
+  }
+}
+
 // 命令行风格的参数串：key=value
 const formatParams = (params) => {
   if (!params) return ''
   return Object.entries(params)
     .map(([k, v]) => `${k}=${typeof v === 'object' && v !== null ? JSON.stringify(v) : v}`)
     .join(' ')
-}
-
-// 根据 schema 类型推断默认值
-const defaultParamValue = (type) => {
-  switch (type) {
-    case 'number': return ''
-    case 'string': return ''
-    default: return ''
-  }
-}
-
-// 将表单值转换为正确的类型
-const castParamValue = (type, raw) => {
-  if (raw === '' || raw === null || raw === undefined) return undefined
-  switch (type) {
-    case 'number': return parseFloat(raw)
-    default: return raw
-  }
 }
 
 const CommandConsole = ({ deviceId, onCommandSent, fill = false }) => {
@@ -160,6 +252,10 @@ const CommandConsole = ({ deviceId, onCommandSent, fill = false }) => {
   const [commands, setCommands] = useState([])
   const [commandsLoading, setCommandsLoading] = useState(true)
   const [commandsError, setCommandsError] = useState(null)
+
+  // load_model 的 model 规范名候选（来源 list_models.installed[].model，可复制回填）
+  const [modelOptions, setModelOptions] = useState([])
+  const [modelOptionsLoading, setModelOptionsLoading] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -215,39 +311,120 @@ const CommandConsole = ({ deviceId, onCommandSent, fill = false }) => {
 
   // 命令列表加载后补齐未填参数的空值；已由上一次会话保留下来的值不动
   useEffect(() => {
-    commands.filter(c => c.params_schema).forEach(c => {
-      Object.entries(c.params_schema).forEach(([name, type]) => {
-        if (paramValues[c.id]?.[name] === undefined) {
-          setParamValue(deviceId, c.id, name, defaultParamValue(type))
+    commands.forEach(c => {
+      extractFields(c).fields.forEach(f => {
+        if (paramValues[c.id]?.[f.name] === undefined) {
+          setParamValue(deviceId, c.id, f.name, defaultParamValue(f.type))
         }
       })
     })
   }, [commands, deviceId, paramValues, setParamValue])
 
+  // 切换设备时清空已装模型候选
+  useEffect(() => { setModelOptions([]) }, [deviceId])
+
+  // 下发 list_models 并轮询结果，取 installed[].model 作为 load_model 规范名候选
+  const fetchModelOptions = useCallback(async () => {
+    setModelOptionsLoading(true)
+    try {
+      const resp = await mqttService.sendCommand(deviceId, 'list_models', {})
+      for (let i = 0; i < POLL_MAX_RETRIES; i++) {
+        await new Promise((r) => setTimeout(r, POLL_INTERVAL))
+        let cmdResult
+        try {
+          cmdResult = await mqttService.getCommandResult(resp.command_id)
+        } catch {
+          continue
+        }
+        if (!cmdResult.acknowledged) continue
+        const respBody = cmdResult.response || {}
+        if (respBody.success === false) {
+          showError(respBody.error || '获取已安装模型失败')
+          return
+        }
+        const result = respBody.result || {}
+        const models = (result.installed || []).map((m) => m?.model).filter(Boolean)
+        setModelOptions(models)
+        if (models.length === 0) showError('设备暂无已安装模型，可手动输入规范名')
+        else showSuccess(`已载入 ${models.length} 个已安装模型`)
+        return
+      }
+      showError('获取已安装模型超时')
+    } catch (err) {
+      showError(err?.response?.data?.detail || '获取已安装模型失败')
+    } finally {
+      setModelOptionsLoading(false)
+    }
+  }, [deviceId, showError, showSuccess])
+
   const updateParam = useCallback((cmdId, fieldName, value) => {
     setParamValue(deviceId, cmdId, fieldName, value)
   }, [deviceId, setParamValue])
 
+  // 组装下发参数：返回 null 表示参数无效（必填缺失 / 非法数字 / 非法 JSON）
   const getPayloadParams = useCallback((cmdId) => {
     const cmd = commands.find(c => c.id === cmdId)
-    if (!cmd?.params_schema) return {}
+    const { mode, fields } = extractFields(cmd)
     const raw = paramValues[cmdId] || {}
+
+    if (mode === 'json') {
+      const text = (raw.__json ?? '').trim()
+      if (!text) return {}
+      try {
+        const parsed = JSON.parse(text)
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null
+      } catch {
+        return null
+      }
+    }
+
     const result = {}
-    Object.entries(cmd.params_schema).forEach(([name, type]) => {
-      const val = castParamValue(type, raw[name])
-      if (val !== undefined) result[name] = val
-    })
+    for (const f of fields) {
+      const text = raw[f.name] === undefined || raw[f.name] === null ? '' : String(raw[f.name]).trim()
+      if (text === '') {
+        if (f.required) return null
+        continue
+      }
+      const val = castParamValue(f, text)
+      if (val === undefined) return null
+      result[f.name] = val
+    }
     return result
   }, [commands, paramValues])
 
-  // 检查一个命令的必填参数是否都已填写
+  // 检查一个命令的参数是否已可发送：必填已填，数字 / JSON 字段格式合法
   const paramsReady = useCallback((cmdId) => {
     const cmd = commands.find(c => c.id === cmdId)
-    if (!cmd?.params_schema) return true
+    const { mode, fields } = extractFields(cmd)
+
+    if (mode === 'json') {
+      const text = (paramValues[cmdId]?.__json ?? '').trim()
+      if (!text) return true
+      try {
+        const parsed = JSON.parse(text)
+        return Boolean(parsed) && typeof parsed === 'object' && !Array.isArray(parsed)
+      } catch {
+        return false
+      }
+    }
+
     const raw = paramValues[cmdId] || {}
-    return Object.entries(cmd.params_schema).every(([name]) => {
-      const v = raw[name]
-      return v !== undefined && v !== null && String(v).trim() !== ''
+    return fields.every((f) => {
+      const text = raw[f.name] === undefined || raw[f.name] === null ? '' : String(raw[f.name]).trim()
+      if (f.required && text === '') return false
+      if (text === '') return true
+      if (f.type === 'number' || f.type === 'integer') {
+        if (Number.isNaN(Number(text))) return false
+      }
+      if (f.type === 'object' || f.type === 'array') {
+        try {
+          const parsed = JSON.parse(text)
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) !== (f.type === 'array')) return false
+        } catch {
+          return false
+        }
+      }
+      return true
     })
   }, [commands, paramValues])
 
@@ -260,8 +437,10 @@ const CommandConsole = ({ deviceId, onCommandSent, fill = false }) => {
       try {
         const cmdResult = await mqttService.getCommandResult(commandId)
         if (cmdResult.acknowledged) {
+          const respBody = cmdResult.response || {}
           resolveEntry(deviceId, entryId, {
-            status: 'acknowledged',
+            // 信封 success=false 为设备执行失败（如「缺少参数 model」），单独标态并把中文错误顶到页面上
+            status: respBody.success === false ? 'failed' : 'acknowledged',
             response: cmdResult.response,
             respondedAt: cmdResult.responded_at,
           })
@@ -324,17 +503,24 @@ const CommandConsole = ({ deviceId, onCommandSent, fill = false }) => {
 
   const handleSendCommand = useCallback((command) => {
     const cmdDef = commands.find(c => c.id === command)
+    const { mode, fields } = extractFields(cmdDef)
 
-    // 如果有参数但未填完，不发送
-    if (cmdDef?.params_schema && !paramsReady(command)) return
+    // 参数表单存在时必须全部合法才可发送
+    if ((mode === 'json' || fields.length > 0) && !paramsReady(command)) return
 
     if (cmdDef?.require_confirm) {
       if (!window.confirm(`确定要对设备执行 "${cmdDef.label}" 吗？`)) return
     }
 
+    const params = getPayloadParams(command)
+    if (params === null) {
+      showError('参数无效：请检查必填项、数字与 JSON 格式')
+      return
+    }
+
     setSending(command)
-    dispatch({ command, params: getPayloadParams(command) })
-  }, [commands, getPayloadParams, paramsReady, dispatch])
+    dispatch({ command, params })
+  }, [commands, getPayloadParams, paramsReady, dispatch, showError])
 
   // 命令行：整行输入交给设备端的 execute_shell
   const handleShellSubmit = useCallback((line) => {
@@ -427,6 +613,7 @@ const CommandConsole = ({ deviceId, onCommandSent, fill = false }) => {
     switch (status) {
       case 'pending': return <Clock size={14} className="cmd-status-pending" />
       case 'acknowledged': return <CheckCircle2 size={14} className="cmd-status-ok" />
+      case 'failed': return <AlertTriangle size={14} className="cmd-status-failed" />
       case 'timeout': return <Clock size={14} className="cmd-status-timeout" />
       case 'error': return <XCircle size={14} className="cmd-status-error" />
       default: return null
@@ -437,6 +624,7 @@ const CommandConsole = ({ deviceId, onCommandSent, fill = false }) => {
     switch (status) {
       case 'pending': return '等待回复…'
       case 'acknowledged': return '已回复'
+      case 'failed': return '执行失败'
       case 'timeout': return '超时'
       case 'error': return '发送失败'
       default: return status
@@ -488,12 +676,15 @@ const CommandConsole = ({ deviceId, onCommandSent, fill = false }) => {
               const isExpanded = expandedIds.includes(entry.id)
               const hasBody = entry.status !== 'pending'
               const isShell = entry.source === 'shell'
+              const isFailed = entry.status === 'failed'
               const outText =
                 entry.status === 'acknowledged'
-                  ? (isShell ? formatShellOutput(entry.response) : formatResponse(entry.response))
-                  : entry.status === 'timeout'
-                    ? '设备未在 20 秒内回复'
-                    : '命令下发失败，请检查设备在线状态'
+                  ? (isShell ? formatShellOutput(entry.response) : formatYaml(entry.response))
+                  : entry.status === 'failed'
+                    ? `${entry.response?.error || '设备执行失败，未返回错误信息'}`
+                    : entry.status === 'timeout'
+                      ? '设备未在 20 秒内回复'
+                      : '命令下发失败，请检查设备在线状态'
 
               return (
                 <div key={entry.id} className={`cmd-jl-entry cmd-jl-${entry.status}`}>
@@ -517,7 +708,7 @@ const CommandConsole = ({ deviceId, onCommandSent, fill = false }) => {
                     </span>
                   </div>
                   {isExpanded && hasBody && (
-                    <pre className="cmd-jl-out">{outText}</pre>
+                    <pre className={`cmd-jl-out${isFailed ? ' cmd-jl-out--failed' : ''}`}>{outText}</pre>
                   )}
                 </div>
               )
@@ -657,9 +848,11 @@ const CommandConsole = ({ deviceId, onCommandSent, fill = false }) => {
             <div className="command-list">
               {commands.map((cmd) => {
                 const IconComp = resolveIcon(cmd.icon)
-                const hasParams = cmd.params_schema && Object.keys(cmd.params_schema).length > 0
+                const { mode, fields } = extractFields(cmd)
+                const hasParams = mode === 'json' || fields.length > 0
                 const isReady = paramsReady(cmd.id)
                 const currentParams = paramValues[cmd.id] || {}
+                const isLoadModel = cmd.id === 'load_model'
 
                 return (
                   <div key={cmd.id} className={`command-item${hasParams ? ' command-item--with-params' : ''}`}>
@@ -681,25 +874,92 @@ const CommandConsole = ({ deviceId, onCommandSent, fill = false }) => {
                       loading={sending === cmd.id}
                       onClick={() => handleSendCommand(cmd.id)}
                       disabled={sending !== null || controlLocked || (hasParams && !isReady)}
-                      title={controlLocked ? lockTitle : (hasParams && !isReady ? '请填写所有参数' : '')}
+                      title={controlLocked ? lockTitle : (hasParams && !isReady ? '参数尚未填写完整或格式有误' : '')}
                     >
                       {sending === cmd.id ? '发送中' : '发送'}
                     </Button>
 
-                    {/* 参数输入区 — 整行换行显示 */}
-                    {hasParams && (
+                    {/* 参数区 — 由 Schema 生成；无参数指令显示只读提示行 */}
+                    {mode === 'json' && (
                       <div className="cmd-param-fields">
-                        {Object.entries(cmd.params_schema).map(([name, type]) => (
-                          <div key={name} className="cmd-param-field">
-                            <label className="cmd-param-label">{name}</label>
-                            <input
-                              type={type === 'number' ? 'number' : 'text'}
-                              className="cmd-param-input"
-                              placeholder={name}
-                              value={currentParams[name] ?? ''}
-                              onChange={(e) => updateParam(cmd.id, name, e.target.value)}
-                              disabled={sending !== null}
-                            />
+                        <div className="cmd-param-field cmd-param-field--json">
+                          <label className="cmd-param-label">参数（JSON）</label>
+                          <textarea
+                            className="cmd-param-input cmd-param-json"
+                            rows={2}
+                            placeholder='JSON 对象，如 {"key": "value"}'
+                            value={currentParams.__json ?? ''}
+                            onChange={(e) => updateParam(cmd.id, '__json', e.target.value)}
+                            disabled={sending !== null}
+                            spellCheck={false}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {mode !== 'json' && fields.length === 0 && (
+                      <div className="cmd-param-hint">
+                        <span className="cmd-param-hint-key">参数</span>
+                        <span className="cmd-param-hint-text">该指令无需参数，直接执行即可</span>
+                      </div>
+                    )}
+
+                    {fields.length > 0 && (
+                      <div className="cmd-param-fields">
+                        {fields.map((f) => (
+                          <div key={f.name} className="cmd-param-field">
+                            <label className="cmd-param-label">
+                              {f.name}
+                              {f.required && <span className="cmd-param-required" title="必填">*</span>}
+                            </label>
+                            {f.type === 'boolean' ? (
+                              <select
+                                className="cmd-param-input"
+                                value={currentParams[f.name] ?? ''}
+                                onChange={(e) => updateParam(cmd.id, f.name, e.target.value)}
+                                disabled={sending !== null}
+                              >
+                                <option value="">请选择…</option>
+                                <option value="true">true</option>
+                                <option value="false">false</option>
+                              </select>
+                            ) : (f.type === 'object' || f.type === 'array') ? (
+                              <textarea
+                                className="cmd-param-input cmd-param-json"
+                                rows={2}
+                                placeholder={f.description || `JSON ${f.type === 'object' ? '对象' : '数组'}`}
+                                value={currentParams[f.name] ?? ''}
+                                onChange={(e) => updateParam(cmd.id, f.name, e.target.value)}
+                                disabled={sending !== null}
+                                spellCheck={false}
+                              />
+                            ) : (
+                              <>
+                                <input
+                                  type={f.type === 'number' || f.type === 'integer' ? 'number' : 'text'}
+                                  className="cmd-param-input"
+                                  placeholder={f.description || f.name}
+                                  value={currentParams[f.name] ?? ''}
+                                  onChange={(e) => updateParam(cmd.id, f.name, e.target.value)}
+                                  disabled={sending !== null}
+                                  list={isLoadModel && f.name === 'model' ? 'gt-model-names' : undefined}
+                                />
+                                {isLoadModel && f.name === 'model' && (
+                                  <button
+                                    type="button"
+                                    className="cmd-model-load"
+                                    onClick={fetchModelOptions}
+                                    disabled={sending !== null || modelOptionsLoading}
+                                    title="下发 list_models，获取已安装模型的规范名（可复制回填）"
+                                  >
+                                    {modelOptionsLoading
+                                      ? <Loader2 size={12} className="spinning-inline" />
+                                      : <Box size={12} />}
+                                    载入已装模型
+                                  </button>
+                                )}
+                              </>
+                            )}
                           </div>
                         ))}
                       </div>
@@ -708,6 +968,13 @@ const CommandConsole = ({ deviceId, onCommandSent, fill = false }) => {
                 )
               })}
             </div>
+          )}
+
+          {/* load_model 规范名候选：来源 list_models.installed[].model */}
+          {modelOptions.length > 0 && (
+            <datalist id="gt-model-names">
+              {modelOptions.map((m) => <option key={m} value={m} />)}
+            </datalist>
           )}
 
           {/* 无可用指令 */}

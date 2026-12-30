@@ -49,7 +49,8 @@ def _streaming_response(object_key: str, headers: Dict[str, str], offset: int = 
         MinioClient.ALGORITHMS_BUCKET, object_key, offset=offset, length=length
     )
 
-    async def file_streamer():
+    # 同步生成器：Starlette 会在线程池中逐块拉取，避免 MinIO 阻塞读取卡住事件循环
+    def file_streamer():
         try:
             for chunk in chunks:
                 yield chunk

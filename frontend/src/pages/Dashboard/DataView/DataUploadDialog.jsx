@@ -1,8 +1,8 @@
 import { useState, useEffect } from 'react'
-import { FileImage, Thermometer, Droplets, ChevronRight, Check, ArrowLeft } from 'lucide-react'
+import { FileImage, Thermometer, Droplets, ChevronRight, Check, ArrowLeft, Tags } from 'lucide-react'
 import { Modal, Button, Input, ImageUpload } from '@/components/ui'
 import { collectionSessionService } from '@/services/collectionSessionService'
-import { rawDataService } from '@/services/rawDataService'
+import { rawDataService, FREE_TAG_GROUP_ID } from '@/services/rawDataService'
 import useToast from '@/hooks/useToast'
 import { useAuth } from '@/hooks/auth/useAuth'
 import './DataUploadDialog.css'
@@ -53,7 +53,7 @@ const STEPS = ['选择会话', '选择数据类型', '上传数据']
 
 const DataUploadDialog = ({ isOpen, onClose, onUploaded }) => {
   const { user } = useAuth()
-  const { success: showSuccess, error: showError } = useToast()
+  const { success: showSuccess, error: showError, warning: showWarning } = useToast()
 
   const [currentStep, setCurrentStep] = useState(1)
   const [sessions, setSessions] = useState([])
@@ -62,6 +62,9 @@ const DataUploadDialog = ({ isOpen, onClose, onUploaded }) => {
   const [selectedSubtype, setSelectedSubtype] = useState(null)
   const [formData, setFormData] = useState({})
   const [isUploading, setIsUploading] = useState(false)
+  // 第三步可选的标签：选项按标签组分组（不含自由文本标签组），用户可不选
+  const [tagGroups, setTagGroups] = useState([])
+  const [selectedTagIds, setSelectedTagIds] = useState([])
 
   // 每次打开都回到第一步，避免残留上一次的会话/类型选择
   useEffect(() => {
@@ -72,7 +75,35 @@ const DataUploadDialog = ({ isOpen, onClose, onUploaded }) => {
     setSelectedSubtype(null)
     setFormData({})
     setIsUploading(false)
+    setSelectedTagIds([])
   }, [isOpen])
+
+  // 打开弹窗时拉取标签选项；自由文本标签由设备/推理上报产生，这里不提供
+  useEffect(() => {
+    if (!isOpen) return
+    let cancelled = false
+
+    const loadTagOptions = async () => {
+      try {
+        const { groups } = await rawDataService.getTagOptions()
+        if (cancelled) return
+        setTagGroups((groups || []).filter(group => group.id !== FREE_TAG_GROUP_ID && !group.free))
+      } catch (err) {
+        if (cancelled) return
+        console.error('获取标签选项失败:', err)
+        setTagGroups([])
+      }
+    }
+
+    loadTagOptions()
+    return () => { cancelled = true }
+  }, [isOpen])
+
+  const toggleTag = (tagId) => {
+    setSelectedTagIds(prev =>
+      prev.includes(tagId) ? prev.filter(id => id !== tagId) : [...prev, tagId]
+    )
+  }
 
   useEffect(() => {
     if (!isOpen || !user?.id) return
@@ -146,8 +177,13 @@ const DataUploadDialog = ({ isOpen, onClose, onUploaded }) => {
   }
 
   // 上传完成后回到第一步并通知父级刷新列表，便于连续上传
-  const handleUploaded = () => {
-    showSuccess('上传成功！数据已保存到系统中')
+  // result：数值上传接口返回的 data，含标签写入结果 tags_applied / tags_error
+  const handleUploaded = (result) => {
+    const applied = Number(result?.tags_applied) || 0
+    showSuccess(applied > 0 ? `上传成功！数据已保存到系统中，已写入 ${applied} 个标签` : '上传成功！数据已保存到系统中')
+    if (result?.tags_error) {
+      showWarning(`标签写入失败：${result.tags_error}`)
+    }
     resetToFirstStep()
     onUploaded?.()
   }
@@ -167,16 +203,18 @@ const DataUploadDialog = ({ isOpen, onClose, onUploaded }) => {
       )
       const dataType = subtypeConfigItem?.dataType || selectedSubtype
 
-      await rawDataService.createRawData({
+      const response = await rawDataService.createRawData({
         session_id: selectedSession.id,
         data_type: dataType,
         data_subtype: selectedSubtype,
         data_value: formData.value,
         data_unit: subtypeConfigItem?.unit || undefined,
         // 数值型数据统一以「值」作为数据格式，与列表展示保持一致
-        data_format: '值'
+        data_format: '值',
+        // 随附写入的标签（可选），只传标签组体系的标签 id
+        tag_ids: selectedTagIds.length ? selectedTagIds : undefined
       })
-      handleUploaded()
+      handleUploaded(response?.data)
     } catch (error) {
       console.error('上传失败:', error)
       showError(`上传失败：${error?.message || '请稍后再试'}`)
@@ -337,6 +375,50 @@ const DataUploadDialog = ({ isOpen, onClose, onUploaded }) => {
                     >
                       确认上传
                     </Button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* 可选标签区：仅数值上传（createRawData）支持随附标签；按标签组分组多选 */}
+            {selectedSubtype && !isFileType && (
+              <div className="du-tag-section">
+                <div className="du-tag-head">
+                  <Tags size={16} />
+                  <span className="du-tag-title">标签</span>
+                  <span className="du-tag-hint">可选，上传后自动写入所选标签</span>
+                </div>
+                {tagGroups.length === 0 ? (
+                  <div className="du-tag-empty">暂无可选标签</div>
+                ) : (
+                  <div className="du-tag-groups">
+                    {tagGroups.map(group => (
+                      <div key={group.id} className="du-tag-group">
+                        <span
+                          className="du-tag-group-name"
+                          style={group.color ? { color: group.color } : undefined}
+                        >
+                          {group.name}
+                        </span>
+                        <div className="du-tag-options">
+                          {(group.tags || []).map(tag => (
+                            <label key={tag.id} className="du-tag-option">
+                              <input
+                                type="checkbox"
+                                checked={selectedTagIds.includes(tag.id)}
+                                onChange={() => toggleTag(tag.id)}
+                              />
+                              <span
+                                className="du-tag-option-text"
+                                style={tag.color ? { color: tag.color } : undefined}
+                              >
+                                {tag.label}
+                              </span>
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>

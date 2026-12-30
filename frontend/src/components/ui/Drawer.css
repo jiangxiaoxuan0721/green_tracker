@@ -89,6 +89,16 @@
   letter-spacing: 0.08em;
 }
 
+/* 详情抽屉专用描述样式：完整展示，不做行数截断；保留作者换行 */
+.drawer-description {
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.7;
+  color: var(--text-medium);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .drawer-field {
   display: grid;
   grid-template-columns: minmax(72px, 96px) minmax(0, 1fr);

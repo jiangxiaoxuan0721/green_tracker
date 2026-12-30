@@ -1,0 +1,62 @@
+/* DataDetailDrawer 数据详情抽屉样式 - 紧凑风格 */
+
+/* 加载 / 失败 / 空状态 */
+.ddd-state {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  padding: var(--spacing-lg) var(--spacing-md);
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+  background: var(--bg-subtle);
+  border-radius: var(--radius-md);
+}
+
+.ddd-state.is-error {
+  color: var(--error-color);
+  background: rgba(var(--error-color-rgb), 0.08);
+}
+
+.ddd-state-inline {
+  margin: var(--spacing-sm) 0 0;
+  padding: var(--spacing-sm) var(--spacing-md);
+}
+
+.ddd-spinner {
+  animation: ddd-spin 0.9s linear infinite;
+}
+
+@keyframes ddd-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* 标签列表 */
+.ddd-tag-list {
+  list-style: none;
+  margin: var(--spacing-sm) 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+}
+
+.ddd-tag-item {
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  background: var(--bg-component);
+}
+
+/* 标签徽章：背景与文字颜色由内联样式按标签颜色给出；统一为圆角矩形 */
+.ddd-tag-badge {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 1px var(--spacing-sm);
+  border-radius: var(--radius-sm);
+  font-size: 0.75rem;
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

@@ -412,9 +412,10 @@ async def get_device_commands(
             response = cmd_state.get("response") or {}
             result = response.get("result") or {}
             raw_commands = result.get("commands", [])
+            raw_specs = result.get("specs", [])
 
             if raw_commands and isinstance(raw_commands, list):
-                mapped = _map_commands(raw_commands)
+                mapped = _map_commands(raw_commands, raw_specs if isinstance(raw_specs, list) else None)
                 if mapped:
                     _command_cache[device_id] = (mapped, time.time() + _CACHE_TTL)
                     logger.info(f"✅ 从设备获取命令列表成功: {device_id} -> {len(mapped)} 条")
@@ -433,13 +434,39 @@ async def get_device_commands(
     )
 
 
+# 扁平类型 → JSON Schema type（schema 之外的取值一律按 string 处理）
+_SCHEMA_TYPES = ("string", "number", "integer", "boolean", "object", "array")
+
+
+def _synthesize_parameters(params_schema: Optional[dict]) -> Optional[dict]:
+    """
+    把 COMMAND_DEFS 的扁平 params_schema（字段名 → 类型）合成为最小 JSON Schema
+
+    设备 list_commands 的 specs[].parameters 是权威来源；设备未提供（旧客户端 /
+    离线回退清单）时由云端合成，前端得以统一按 JSON Schema 渲染表单。
+    扁平表里的每个键都是必填项（见 command_defs.py 头部说明）。
+    """
+    if not params_schema:
+        return None
+    properties = {
+        name: {"type": ftype if ftype in _SCHEMA_TYPES else "string"}
+        for name, ftype in params_schema.items()
+    }
+    return {"type": "object", "properties": properties, "required": list(params_schema.keys())}
+
+
 def _build_default_commands() -> list[dict]:
     """构建默认命令列表（排除 hidden 指令如 list_commands）
 
     必须带 id 字段：SupportedCommand.id 为必填，
     早期实现直接取 _COMMAND_DEFS.values() 会缺 id，导致回退路径必然 500。
     """
-    return [dict(item) for item in list_command_definitions()]
+    items = []
+    for item in list_command_definitions():
+        command = dict(item)
+        command.setdefault("parameters", _synthesize_parameters(command.get("params_schema")))
+        items.append(command)
+    return items
 
 
 def _to_supported(commands: list[dict]) -> list[SupportedCommand]:
@@ -461,7 +488,7 @@ def _to_supported(commands: list[dict]) -> list[SupportedCommand]:
     return items
 
 
-def _map_commands(raw_commands: list) -> list[dict]:
+def _map_commands(raw_commands: list, specs: Optional[list] = None) -> list[dict]:
     """
     将设备返回的命令映射为完整展示格式
 
@@ -469,8 +496,22 @@ def _map_commands(raw_commands: list) -> list[dict]:
     - 字符串 ID 列表：["ping", "get_info"]
     - 对象列表：{"id"/"command"/"name": "ping", "label": ...}
 
+    specs（契约 C3 v1.1）：设备 list_commands 返回的 spec 列表，
+    每条含 parameters（JSON Schema）。设备声明优先；云端已登记指令缺失
+    spec 时从扁平 params_schema 合成；云端未登记且无 parameters 的
+    第三方指令标记 allow_json（前端回退 JSON 输入框）。
+
     无法识别的条目跳过并告警，不抛异常。
     """
+    spec_map: dict[str, dict] = {}
+    for spec in specs or []:
+        if not isinstance(spec, dict):
+            continue
+        spec_id = spec.get("id") or spec.get("command") or spec.get("name")
+        if not spec_id:
+            continue
+        spec_map[str(spec_id)] = spec
+
     result = []
     for item in raw_commands:
         if isinstance(item, str):
@@ -488,11 +529,19 @@ def _map_commands(raw_commands: list) -> list[dict]:
 
         cmd_id = str(cmd_id)
         info = _COMMAND_DEFS.get(cmd_id)
+        spec = spec_map.get(cmd_id)
+        spec_parameters = (
+            spec.get("parameters") if isinstance(spec, dict) else None
+        )
+        if not isinstance(spec_parameters, dict):
+            spec_parameters = None
 
         if info:
             if info.get("hidden"):
                 continue
             merged = {"id": cmd_id, **info}
+            # 设备声明的 JSON Schema 优先，其次由云端扁平表合成
+            merged["parameters"] = spec_parameters or _synthesize_parameters(info.get("params_schema"))
         else:
             # 云端未知指令：优先采用设备自带的展示信息
             merged = {
@@ -504,6 +553,11 @@ def _map_commands(raw_commands: list) -> list[dict]:
             }
             if device_info.get("params_schema"):
                 merged["params_schema"] = device_info["params_schema"]
+            if spec_parameters:
+                merged["parameters"] = spec_parameters
+            else:
+                # 未声明 parameters 的第三方指令：接受任意 JSON 对象
+                merged["allow_json"] = True
 
         result.append(merged)
     return result

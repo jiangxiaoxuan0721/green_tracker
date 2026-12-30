@@ -44,6 +44,7 @@ from database.db_services.raw_data_service import (
     get_overview_statistics,
     get_timeseries_data
 )
+from database.db_services import raw_data_tag_service
 from database.db_services.log_service import create_log
 from database.db_services.raw_data_integrity_service import (
     collect_integrity_targets,
@@ -71,6 +72,39 @@ from storage.storage_manager import get_storage_manager
 from utils.image_processor import get_image_processor
 
 router = APIRouter(prefix="/raw-data", tags=["原始数据"])
+
+
+def _apply_upload_tags(db: Session, data_id: str, tag_ids=None, tags=None) -> dict:
+    """
+    上传数据时写入随附的标签
+
+    tag_ids 为标签组体系中的标签（不存在的会被忽略），tags 为自由文本标签。
+    写入失败不影响数据本身已创建的事实，只把失败原因带回响应。
+    """
+    result = {"tags_applied": 0, "tags_skipped": [], "tags_error": None}
+    try:
+        applied, skipped = raw_data_tag_service.set_tags(db, data_id, tag_ids or [])
+        free_applied, free_skipped = raw_data_tag_service.set_free_tags(db, data_id, tags or [])
+        db.commit()
+        result["tags_applied"] = len(applied) + free_applied
+        result["tags_skipped"] = skipped + free_skipped
+    except Exception as e:
+        db.rollback()
+        result["tags_error"] = f"标签写入失败: {e}"
+        logger.warning(f"[上传数据] 标签写入失败 data_id={data_id}: {e}")
+    return result
+
+
+def _parse_form_json(raw: Optional[str], expected_type):
+    """解析 multipart 表单里的 JSON 字段；为空或格式不符时返回空列表，不影响上传本身"""
+    if not raw or not str(raw).strip():
+        return []
+    import json
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    return value if isinstance(value, expected_type) else []
 
 
 @router.post("/", summary="添加原始数据")
@@ -122,6 +156,9 @@ async def create_new_raw_data(
         if not data_id:
             raise HTTPException(status_code=500, detail="添加原始数据失败")
 
+        # 上传时携带的标签（一条数据可挂多个标签）
+        tag_result = _apply_upload_tags(db, data_id, request.tag_ids, request.tags)
+
         # 记录操作日志
         try:
             create_log(db, "info", "data.create",
@@ -130,7 +167,7 @@ async def create_new_raw_data(
         except Exception:
             pass
 
-        return {"code": 200, "message": "success", "data": {"id": data_id}}
+        return {"code": 200, "message": "success", "data": {"id": data_id, **tag_result}}
         
     except Exception as e:
         print(f"[API] 原始数据创建失败: {str(e)}")
@@ -169,7 +206,10 @@ async def get_raw_data_statistics_endpoint(
     data_type: Optional[str] = Query(None, description="数据类型过滤"),
     data_subtype: Optional[str] = Query(None, description="数据子类型过滤"),
     start_time: Optional[str] = Query(None, description="开始时间（ISO格式）"),
-    end_time: Optional[str] = Query(None, description="结束时间（ISO格式）")
+    end_time: Optional[str] = Query(None, description="结束时间（ISO格式）"),
+    tag_ids: Optional[str] = Query(None, description="按标签筛选：标签ID，逗号分隔"),
+    tag_match: Optional[str] = Query("any", description="多个标签之间：any=满足任一 / all=全部满足"),
+    free_tags: Optional[str] = Query(None, description="按自由文本标签筛选：\"类别:值\"，逗号分隔")
 ):
     """
     获取原始数据的统计信息，用于数据分析页面
@@ -217,7 +257,8 @@ async def get_raw_data_statistics_endpoint(
             data_type=data_type,
             data_subtype=data_subtype,
             start_time=parsed_start_time,
-            end_time=parsed_end_time
+            end_time=parsed_end_time,
+            **raw_data_tag_service.parse_tag_params(tag_ids, free_tags, tag_match)
         )
 
         return {"code": 200, "message": "success", "data": result}
@@ -235,7 +276,10 @@ async def get_timeseries_data_endpoint(
     data_subtypes: Optional[str] = Query(None, description="数据子类型列表，用逗号分隔，如 temperature,humidity"),
     start_time: Optional[str] = Query(None, description="开始时间（ISO格式）"),
     end_time: Optional[str] = Query(None, description="结束时间（ISO格式）"),
-    limit: int = Query(200, ge=10, le=1000, description="每个子类型最多返回的数据点数")
+    limit: int = Query(200, ge=10, le=1000, description="每个子类型最多返回的数据点数"),
+    tag_ids: Optional[str] = Query(None, description="按标签筛选：标签ID，逗号分隔"),
+    tag_match: Optional[str] = Query("any", description="多个标签之间：any=满足任一 / all=全部满足"),
+    free_tags: Optional[str] = Query(None, description="按自由文本标签筛选：\"类别:值\"，逗号分隔")
 ):
     """
     获取时序数据，用于前端折线图展示
@@ -274,13 +318,88 @@ async def get_timeseries_data_endpoint(
             data_subtypes=subtype_list,
             start_time=parsed_start_time,
             end_time=parsed_end_time,
-            limit=limit
+            limit=limit,
+            **raw_data_tag_service.parse_tag_params(tag_ids, free_tags, tag_match)
         )
 
         return {"code": 200, "message": "success", "data": result}
 
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"获取时序数据失败: {str(e)}")
+    finally:
+        db.close()
+
+
+@router.get("/tags/options", summary="获取标签筛选选项")
+async def get_tag_options_endpoint(principal: AuthPrincipal = Depends(require_data_read)):
+    """
+    数据管理 / 数据分析的标签筛选下拉选项
+
+    返回标签组列表，每组含标签与使用次数；自由文本标签（边缘推理上报、设备上传）
+    归入 id 为 "__free__" 的「其他标签」一组，其标签 id 形如 "类别:值"。
+    """
+    db = principal.open_user_db()
+    try:
+        return {"code": 200, "message": "success", "data": {"groups": raw_data_tag_service.get_tag_options(db)}}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"获取标签选项失败: {str(e)}")
+    finally:
+        db.close()
+
+
+@router.get("/tags/stats", summary="标签统计分析")
+async def get_tag_stats_endpoint(
+    principal: AuthPrincipal = Depends(require_data_read),
+    session_ids: Optional[str] = Query(None, description="会话ID列表，用逗号分隔"),
+    data_type: Optional[str] = Query(None, description="数据类型过滤"),
+    data_subtype: Optional[str] = Query(None, description="数据子类型过滤"),
+    start_time: Optional[str] = Query(None, description="开始时间（ISO格式）"),
+    end_time: Optional[str] = Query(None, description="结束时间（ISO格式）"),
+    tag_ids: Optional[str] = Query(None, description="按标签筛选：标签ID，逗号分隔"),
+    tag_match: Optional[str] = Query("any", description="多个标签之间：any=满足任一 / all=全部满足"),
+    free_tags: Optional[str] = Query(None, description="按自由文本标签筛选：\"类别:值\"，逗号分隔"),
+    group_id: Optional[str] = Query(None, description="只统计指定标签组的分布 / 趋势 / 交叉表")
+):
+    """
+    数据分析页的标签分析数据
+
+    统计范围是满足任务 / 类型 / 时间 / 标签筛选的全部数据，返回：
+    - total_records / tagged_records / untagged_records：总数、已标注数、未标注数
+    - by_tag：每个标签的使用次数与来源构成
+    - by_group：每个标签组覆盖的数据数
+    - by_source：人工 / AI / 已复核 的标签数
+    - cross_subtype：标签 × 数据子类型
+    - trend：标签 × 日期（只含用量前 12 的标签）
+    """
+    db = principal.open_user_db()
+    try:
+        session_id_list = [s.strip() for s in session_ids.split(',') if s.strip()] if session_ids else None
+        parsed_start_time = None
+        parsed_end_time = None
+        if start_time:
+            try:
+                parsed_start_time = datetime.fromisoformat(start_time)
+            except ValueError:
+                pass
+        if end_time:
+            try:
+                parsed_end_time = datetime.fromisoformat(end_time)
+            except ValueError:
+                pass
+
+        result = raw_data_tag_service.get_tag_stats(
+            db,
+            session_ids=session_id_list,
+            data_type=data_type,
+            data_subtype=data_subtype,
+            start_time=parsed_start_time,
+            end_time=parsed_end_time,
+            group_id=group_id,
+            **raw_data_tag_service.parse_tag_params(tag_ids, free_tags, tag_match)
+        )
+        return {"code": 200, "message": "success", "data": result}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"标签统计失败: {str(e)}")
     finally:
         db.close()
 
@@ -294,7 +413,10 @@ async def get_raw_data_list(
     data_type: Optional[str] = Query(None, description="数据类型过滤"),
     data_subtype: Optional[str] = Query(None, description="数据子类型过滤"),
     start_time: Optional[str] = Query(None, description="采集开始时间（ISO格式，本地时间无时区）"),
-    end_time: Optional[str] = Query(None, description="采集结束时间（ISO格式，本地时间无时区）")
+    end_time: Optional[str] = Query(None, description="采集结束时间（ISO格式，本地时间无时区）"),
+    tag_ids: Optional[str] = Query(None, description="按标签筛选：标签ID，逗号分隔"),
+    tag_match: Optional[str] = Query("any", description="多个标签之间：any=满足任一 / all=全部满足"),
+    free_tags: Optional[str] = Query(None, description="按自由文本标签筛选：\"类别:值\"，逗号分隔")
 ):
     """
     获取原始数据列表
@@ -306,6 +428,7 @@ async def get_raw_data_list(
     - 采集时间 / 数据类型 (data_type)
     - 数据值 (data_value) - 图像显示缩略图，数值显示单位
     - 数据格式 / 质量评分
+    - tags: 该条数据的全部标签（一条数据可挂多个标签）
     """
     # 与 /statistics 保持同样的时间解析方式：naive datetime 与库内 capture_time 一致
     parsed_start_time = None
@@ -332,7 +455,8 @@ async def get_raw_data_list(
             data_type=data_type,
             data_subtype=data_subtype,
             start_time=parsed_start_time,
-            end_time=parsed_end_time
+            end_time=parsed_end_time,
+            **raw_data_tag_service.parse_tag_params(tag_ids, free_tags, tag_match)
         )
     finally:
         db.close()
@@ -411,7 +535,10 @@ async def export_raw_data(
     data_type: Optional[str] = Query(None, description="数据类型过滤"),
     data_subtype: Optional[str] = Query(None, description="数据子类型过滤"),
     start_time: Optional[str] = Query(None, description="采集开始时间（ISO格式）"),
-    end_time: Optional[str] = Query(None, description="采集结束时间（ISO格式）")
+    end_time: Optional[str] = Query(None, description="采集结束时间（ISO格式）"),
+    tag_ids: Optional[str] = Query(None, description="按标签筛选：标签ID，逗号分隔"),
+    tag_match: Optional[str] = Query("any", description="多个标签之间：any=满足任一 / all=全部满足"),
+    free_tags: Optional[str] = Query(None, description="按自由文本标签筛选：\"类别:值\"，逗号分隔")
 ):
     """
     导出原始数据
@@ -422,6 +549,9 @@ async def export_raw_data(
     - csv: 数值数据CSV表格，适合Excel分析
     - json: 完整数据JSON格式，包含所有字段
     - zip: 文件数据打包，包含原始文件和CSV元数据
+
+    三种格式均带「标签」：CSV / ZIP 为「组名:标签名」以分号分隔，JSON 为结构化列表。
+    筛选条件与数据管理页一致（含按标签筛选）。
 
     返回二进制数据流，自动设置正确的Content-Type和Content-Disposition
     """
@@ -462,10 +592,24 @@ async def export_raw_data(
                 query = query.filter(RawData.capture_time <= datetime.fromisoformat(end_time))
             except ValueError:
                 pass
+        tag_clause = raw_data_tag_service.tag_filter_clause(
+            **raw_data_tag_service.parse_tag_params(tag_ids, free_tags, tag_match)
+        )
+        if tag_clause is not None:
+            query = query.filter(tag_clause)
 
         # 按时间倒序
         query = query.order_by(desc(RawData.capture_time))
         raw_data_list = query.all()
+
+        # 一次性取出全部标签，供三种格式输出
+        tags_map = raw_data_tag_service.attach_tags(db, [item.id for item in raw_data_list])
+
+        def tags_text(item) -> str:
+            """「组名:标签名;…」；没有标签时留空"""
+            return ';'.join(
+                f"{t['tag_category']}:{t['tag_value']}" for t in tags_map.get(str(item.id), [])
+            )
 
         logger.info(f"[导出数据] 共获取 {len(raw_data_list)} 条数据，格式: {format}")
 
@@ -487,7 +631,7 @@ async def export_raw_data(
                 '数据ID', '采集时间', '任务名称', '地块名称', '设备名称',
                 '数据类型', '数据子类型', '数据值', '数据单位', '数据格式',
                 '质量评分', '位置', '高度(m)', '朝向(°)',
-                '处理状态', 'AI状态', '是否有效'
+                '处理状态', 'AI状态', '是否有效', '标签'
             ])
 
             # 写入数据行
@@ -520,7 +664,8 @@ async def export_raw_data(
                     item.heading if item.heading else '',
                     item.processing_status or '',
                     item.ai_status or '',
-                    '是' if item.is_valid else '否'
+                    '是' if item.is_valid else '否',
+                    tags_text(item)
                 ])
 
             csv_content = output.getvalue()
@@ -626,6 +771,7 @@ async def export_raw_data(
                             'processing': str(item.processing_status) if item.processing_status else None,
                             'ai': str(item.ai_status) if item.ai_status else None
                         },
+                        'tags': tags_map.get(str(item.id), []),
                         'created_at': safe_isoformat(item.created_at)
                     })
                 except Exception as e:
@@ -664,7 +810,7 @@ async def export_raw_data(
                 writer = csv.writer(csv_output)
                 writer.writerow([
                     '数据ID', '文件名', '采集时间', '任务名称', '数据类型', '数据子类型',
-                    '质量评分', '原始路径', '新文件名'
+                    '质量评分', '原始路径', '新文件名', '标签'
                 ])
 
                 files_written = 0
@@ -700,7 +846,8 @@ async def export_raw_data(
                                     item.data_subtype or '',
                                     f'{item.quality_score:.2f}' if item.quality_score else '',
                                     item.object_key,
-                                    new_name
+                                    new_name,
+                                    tags_text(item)
                                 ])
                         except Exception as e:
                             logger.warning(f"[导出ZIP] 下载文件失败 {item.object_key}: {e}")
@@ -713,7 +860,8 @@ async def export_raw_data(
                                 item.data_subtype or '',
                                 f'{item.quality_score:.2f}' if item.quality_score else '',
                                 item.object_key,
-                                '[文件下载失败]'
+                                '[文件下载失败]',
+                                tags_text(item)
                             ])
 
                 # 将CSV写入ZIP
@@ -796,24 +944,29 @@ async def get_raw_data_detail(
     - 元数据：传感器元数据、采集参数、文件元数据
     - 质量信息：质量评分、质量标记、验证备注
     - 处理状态：处理状态、AI分析状态
+    - 标签：该条数据的全部标签（含来源与置信度）
     """
-    # 获取原始数据详情
-    raw_data = get_raw_data_by_id(db, raw_data_id)
+    db = principal.open_user_db()
+    try:
+        # 获取原始数据详情
+        raw_data = get_raw_data_by_id(db, raw_data_id)
 
-    if not raw_data:
-        raise HTTPException(status_code=404, detail="原始数据不存在")
+        if not raw_data:
+            raise HTTPException(status_code=404, detail="原始数据不存在")
 
-    # 获取标签
-    tags = get_raw_data_tags(db, raw_data_id)
+        # 获取标签（统一走标签服务，带标签组颜色）
+        tags = raw_data_tag_service.get_tags_for_raw_data(db, raw_data_id)
 
-    return {
-        "code": 200,
-        "message": "success",
-        "data": {
-            **raw_data,
-            "tags": tags
+        return {
+            "code": 200,
+            "message": "success",
+            "data": {
+                **raw_data,
+                "tags": tags
+            }
         }
-    }
+    finally:
+        db.close()
 
 
 @router.put("/{raw_data_id}/processing-status", summary="更新处理状态")
@@ -1314,6 +1467,9 @@ async def upload_numeric_data(
                 detail="数据上传失败：会话不存在或状态不允许上传数据"
             )
 
+        # 上传时携带的标签（一条数据可挂多个标签）
+        tag_result = _apply_upload_tags(db, data_id, request.tag_ids, request.tags)
+
         # 记录操作日志
         try:
             create_log(db, "info", "data.upload",
@@ -1330,7 +1486,8 @@ async def upload_numeric_data(
                 data_type=request.data_type,
                 data_subtype=request.data_subtype,
                 data_value=request.data_value,
-                upload_time=datetime.now().isoformat()
+                upload_time=datetime.now().isoformat(),
+                **tag_result
             ).model_dump()
         }
 
@@ -1353,6 +1510,8 @@ async def upload_file_data(
     location_geom: Optional[str] = Form(None, description="位置几何信息（WKT格式）"),
     altitude_m: Optional[float] = Form(None, description="采集高度（米）"),
     heading: Optional[float] = Form(None, description="朝向（度）"),
+    tag_ids: Optional[str] = Form(None, description="随附标签：标签ID组成的 JSON 数组字符串，如 [\"id1\",\"id2\"]"),
+    tags: Optional[str] = Form(None, description="随附自由文本标签：JSON 数组字符串，如 [{\"tag_category\":\"病虫害\",\"tag_value\":\"蚜虫\"}]"),
     principal: AuthPrincipal = Depends(require_data_upload)
 ):
     """
@@ -1490,6 +1649,11 @@ async def upload_file_data(
                 detail="文件上传失败：会话不存在或状态不允许上传数据"
             )
 
+        # 上传时携带的标签（multipart 下为 JSON 字符串）
+        tag_result = _apply_upload_tags(
+            db, data_id, _parse_form_json(tag_ids, list), _parse_form_json(tags, list)
+        )
+
         # 记录操作日志
         try:
             create_log(db, "info", "data.upload_file",
@@ -1510,7 +1674,8 @@ async def upload_file_data(
                 file_size_bytes=len(file_data),
                 file_size_mb=round(len(file_data) / (1024 * 1024), 2),
                 data_format=data_format,
-                upload_time=datetime.now().isoformat()
+                upload_time=datetime.now().isoformat(),
+                **tag_result
             ).model_dump()
         }
 
