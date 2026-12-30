@@ -1,12 +1,14 @@
 import { useState, useEffect, useRef } from 'react'
 import { Database, Upload, Download } from 'lucide-react'
 import { useAuth } from '@/hooks/auth/useAuth'
-import { rawDataService } from '@/services/rawDataService'
+import { rawDataService, splitTagSelection, FREE_TAG_GROUP_ID } from '@/services/rawDataService'
 import { collectionSessionService } from '@/services/collectionSessionService'
 import { Button, PageHeader } from '@/components/ui'
-import { DataTable, FilterPanel, FilterInput, FilterSelect } from '@/components/business'
+import { DataTable, FilterPanel, FilterInput, FilterSelect, FilterMultiSelect } from '@/components/business'
 import ImageThumbnail from '@/components/ui/ImageThumbnail'
+import { DATA_SUBTYPE_LABELS } from '@/config/dataSubtypes'
 import DataUploadDialog from './DataUploadDialog'
+import DataDetailDrawer, { TagBadge, NEUTRAL_TAG_COLOR } from './DataDetailDrawer'
 import '../AdditionalStyles.css'
 import './DataView.css'
 
@@ -15,7 +17,57 @@ const INITIAL_FILTERS = {
   dataType: 'all',
   dataSubtype: 'all',
   startTime: '',
-  endTime: ''
+  endTime: '',
+  // 选中的标签 id 列表（标签组体系标签与自由文本标签混存，请求时再用 splitTagSelection 拆分）
+  tagIds: [],
+  // 多个标签之间的匹配方式：any=满足任一 / all=全部满足
+  tagMatch: 'any'
+}
+
+// 表格「标签」列最多直接展示的徽章数，超出部分折叠为「+N」
+const MAX_VISIBLE_TAGS = 3
+
+// 标签匹配方式选项
+const TAG_MATCH_OPTIONS = [
+  { value: 'any', label: '满足任一' },
+  { value: 'all', label: '全部满足' }
+]
+
+/**
+ * 表格「标签」单元格
+ * - 无标签时显示「暂无标签」
+ * - 超过 MAX_VISIBLE_TAGS 个时折叠为「+N」，悬停可在 title 中看到全部
+ */
+const TagCell = ({ tags }) => {
+  if (!tags.length) {
+    return <span className="dv-tag-empty">暂无标签</span>
+  }
+
+  const visible = tags.slice(0, MAX_VISIBLE_TAGS)
+  const hidden = tags.slice(MAX_VISIBLE_TAGS)
+  const fullText = tags
+    .map(t => (t.tag_category ? `${t.tag_category}:${t.tag_value}` : t.tag_value))
+    .join('、')
+
+  return (
+    <span className="dv-tag-cell" title={fullText}>
+      {visible.map(tag => <TagBadge key={tag.id} tag={tag} />)}
+      {hidden.length > 0 && (
+        <span
+          className="dv-tag-more"
+          style={{
+            color: NEUTRAL_TAG_COLOR,
+            backgroundColor: `${NEUTRAL_TAG_COLOR}1f`
+          }}
+          title={`另有 ${hidden.length} 个标签：${hidden
+            .map(t => (t.tag_category ? `${t.tag_category}:${t.tag_value}` : t.tag_value))
+            .join('、')}`}
+        >
+          +{hidden.length}
+        </span>
+      )}
+    </span>
+  )
 }
 
 const DataView = () => {
@@ -35,6 +87,10 @@ const DataView = () => {
   const [exporting, setExporting] = useState(false)
   const [showExportMenu, setShowExportMenu] = useState(false)
   const [showUploadDialog, setShowUploadDialog] = useState(false)
+  // 标签筛选选项（按标签组分组）
+  const [tagGroups, setTagGroups] = useState([])
+  // 当前查看详情的数据 id，非空时打开右侧抽屉
+  const [detailId, setDetailId] = useState(null)
 
   // 翻译映射：仅三大数据大类，旧类型保留兼容
   const dataTypeTranslations = {
@@ -80,14 +136,14 @@ const DataView = () => {
     'thermal_image': '热成像'
   }
 
+  // 翻译数据子类型标签：页面内映射优先，其次取共享常量
+  const translateDataSubtype = (subtype) => {
+    return dataSubtypeTranslations[subtype] || DATA_SUBTYPE_LABELS[subtype] || subtype
+  }
+
   // 翻译数据类型标签
   const translateDataType = (type) => {
     return dataTypeTranslations[type] || type
-  }
-
-  // 翻译数据子类型标签
-  const translateDataSubtype = (subtype) => {
-    return dataSubtypeTranslations[subtype] || subtype
   }
 
   const getDefaultDataTypes = () => [
@@ -126,6 +182,20 @@ const DataView = () => {
       fetchSessions()
     }
   }, [user?.id])
+
+  // 拉取标签筛选选项；失败时静默，筛选区显示为空而不影响列表
+  useEffect(() => {
+    const fetchTagOptions = async () => {
+      try {
+        const { groups } = await rawDataService.getTagOptions()
+        setTagGroups(groups || [])
+      } catch (err) {
+        console.error('获取标签选项失败:', err)
+        setTagGroups([])
+      }
+    }
+    fetchTagOptions()
+  }, [])
 
   // 当选择任务时，获取该任务的数据类型选项
   useEffect(() => {
@@ -217,6 +287,9 @@ const DataView = () => {
         // 用 datetime.fromisoformat 解析成 naive datetime，与库内 capture_time 一致
         start_time: filters.startTime || undefined,
         end_time: filters.endTime || undefined,
+        // 标签筛选：标签组体系标签走 tag_ids，自由文本标签走 free_tags
+        ...splitTagSelection(filters.tagIds || []),
+        tag_match: filters.tagIds?.length ? filters.tagMatch : undefined,
         user_id: user.id
       }
       
@@ -306,6 +379,9 @@ const DataView = () => {
         data_subtype: filters.dataSubtype !== 'all' ? filters.dataSubtype : undefined,
         start_time: filters.startTime || undefined,
         end_time: filters.endTime || undefined,
+        // 导出沿用列表的标签筛选条件
+        ...splitTagSelection(filters.tagIds || []),
+        tag_match: filters.tagIds?.length ? filters.tagMatch : undefined,
         format
       })
     } catch (err) {
@@ -356,7 +432,12 @@ const DataView = () => {
     {
       title: '数据类型',
       dataIndex: 'data_type',
-      render: (type, record) => `${type}${record.data_subtype ? `/${record.data_subtype}` : ''}`
+      // 数据大类与子类型都显示中文名，未知值回退为原值
+      render: (type, record) => {
+        const typeLabel = translateDataType(type)
+        const subtypeLabel = record.data_subtype ? translateDataSubtype(record.data_subtype) : ''
+        return subtypeLabel ? `${typeLabel} / ${subtypeLabel}` : typeLabel
+      }
     },
     {
       title: '数据值',
@@ -364,28 +445,37 @@ const DataView = () => {
       render: (value, record) => {
         // 如果是图像类型或文件类型，显示文字链接
         if (isFileRecord(record)) {
+          // 阻止「查看图片」链接的点击冒泡到行，避免同时打开详情抽屉
           return (
-            <ImageThumbnail 
-              record={record}
-              userId={user?.id}
-            />
+            <span onClick={(e) => e.stopPropagation()}>
+              <ImageThumbnail 
+                record={record}
+                userId={user?.id}
+              />
+            </span>
           )
         }
 
-        // 非图像/文件类型的普通显示
-        return value || '-'
+        // 非图像/文件类型的普通显示；缺失时给出明确文案
+        return value || '未记录数值'
       }
+    },
+    {
+      // 标签列：最多展示 3 个彩色徽章，超出折叠为「+N」，悬停可看全部
+      title: '标签',
+      dataIndex: 'tags',
+      render: (tags) => <TagCell tags={tags || []} />
     },
     {
       title: '数据格式',
       dataIndex: 'data_format',
       // 数值型数据统一显示「值」；历史数据未写入 data_format 时同样兜底
-      render: (format, record) => (isFileRecord(record) ? format || '-' : format || '值')
+      render: (format, record) => (isFileRecord(record) ? format || '未记录格式' : format || '值')
     },
     {
       title: '质量评分',
       dataIndex: 'quality_score',
-      render: (score) => score ? `${(score * 100).toFixed(1)}%` : '-'
+      render: (score) => score ? `${(score * 100).toFixed(1)}%` : '未评分'
     }
   ]
 
@@ -480,6 +570,34 @@ const DataView = () => {
           value={filters.endTime}
           onChange={(e) => handleFilterChange({ endTime: e.target.value })}
         />
+        {/* 标签多选：按标签组分组，每组一个多选控件；自由文本标签组同样可选 */}
+        {tagGroups.map(group => {
+          const optionValues = (group.tags || []).map(t => t.id)
+          return (
+            <FilterMultiSelect
+              key={group.id}
+              label={group.id === FREE_TAG_GROUP_ID ? '标签 · 其他' : `标签 · ${group.name}`}
+              value={(filters.tagIds || []).filter(id => optionValues.includes(id))}
+              options={(group.tags || []).map(t => ({
+                value: t.id,
+                label: typeof t.count === 'number' ? `${t.label}（${t.count}）` : t.label
+              }))}
+              onChange={(next) => {
+                // 只替换本组的选中项，保留其他组的选择
+                const others = (filters.tagIds || []).filter(id => !optionValues.includes(id))
+                handleFilterChange({ tagIds: [...others, ...next] })
+              }}
+            />
+          )
+        })}
+        <FilterSelect
+          label="标签匹配"
+          name="tagMatch"
+          value={filters.tagMatch}
+          onChange={(e) => handleFilterChange({ tagMatch: e.target.value })}
+          options={TAG_MATCH_OPTIONS}
+          disabled={!filters.tagIds || filters.tagIds.length === 0}
+        />
       </FilterPanel>
 
       <DataTable
@@ -488,6 +606,7 @@ const DataView = () => {
         loading={loading}
         querying={querying}
         emptyMessage="暂无数据"
+        onRowClick={(record) => setDetailId(record.id)}
         pagination={{
           total,
           currentPage,
@@ -500,6 +619,13 @@ const DataView = () => {
         isOpen={showUploadDialog}
         onClose={() => setShowUploadDialog(false)}
         onUploaded={handleUploaded}
+      />
+
+      {/* 点击表格行打开的详情抽屉：基本信息 + 数据内容 + 全部标签 */}
+      <DataDetailDrawer
+        isOpen={Boolean(detailId)}
+        rawDataId={detailId}
+        onClose={() => setDetailId(null)}
       />
     </div>
   )

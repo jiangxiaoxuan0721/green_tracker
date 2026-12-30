@@ -3,6 +3,8 @@ from typing import Optional, Dict, Any, List
 from datetime import datetime
 from enum import Enum
 
+from .raw_data import FreeTagInput
+
 
 class DataType(str, Enum):
     """数据类型枚举"""
@@ -96,6 +98,9 @@ class UploadDataRequest(BaseModel):
     quality_score: Optional[float] = Field(None, description="质量评分（0-1）")
     is_valid: Optional[bool] = Field(True, description="是否有效")
     validation_notes: Optional[str] = Field(None, description="验证备注")
+    # 上传时直接给数据打标（一条数据可挂多个标签）
+    tag_ids: Optional[List[str]] = Field(None, description="标签组体系中的标签ID列表")
+    tags: Optional[List[FreeTagInput]] = Field(None, description="自由文本标签列表")
 
     model_config = {
         "from_attributes": True,
@@ -124,6 +129,10 @@ class UploadFileResponse(BaseModel):
     file_size_mb: float = Field(..., description="文件大小（MB）")
     data_format: str = Field(..., description="数据格式")
     upload_time: str = Field(..., description="上传时间")
+    # 随附标签的写入结果
+    tags_applied: int = Field(0, description="成功写入的标签数")
+    tags_skipped: List[str] = Field(default_factory=list, description="被忽略的标签（不存在或已存在）")
+    tags_error: Optional[str] = Field(None, description="标签写入失败的原因；成功时为空")
 
     model_config = {
         "from_attributes": True,
@@ -187,6 +196,10 @@ class UploadDataResponse(BaseModel):
     data_subtype: DataSubType = Field(..., description="数据子类型")
     data_value: str = Field(..., description="数据值")
     upload_time: str = Field(..., description="上传时间")
+    # 随附标签的写入结果
+    tags_applied: int = Field(0, description="成功写入的标签数")
+    tags_skipped: List[str] = Field(default_factory=list, description="被忽略的标签（不存在或已存在）")
+    tags_error: Optional[str] = Field(None, description="标签写入失败的原因；成功时为空")
 
     model_config = {
         "from_attributes": True,

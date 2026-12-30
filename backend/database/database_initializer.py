@@ -313,7 +313,7 @@ class DatabaseInitializer:
                 RawData, RawDataTag, CropObject, SystemLog,
                 DeviceCommand, DeviceKeyBinding, DataProcessing,
                 AnnotationTagGroup, AnnotationTag, AnnotationJob,
-                AnnotationBundle, Annotation, AiPreprocessTask
+                AnnotationBundle, Annotation, AiPreprocessTask, AutoTagTask
             )
             from sqlalchemy import inspect
 
@@ -327,20 +327,22 @@ class DatabaseInitializer:
                 (Device, 'devices'),
                 (CollectionSession, 'collection_sessions'),
                 (RawData, 'raw_data'),
-                (RawDataTag, 'raw_data_tags'),
                 (CropObject, 'crop_objects'),
                 (SystemLog, 'system_logs'),
                 (DeviceCommand, 'device_commands'),
                 (DeviceKeyBinding, 'device_key_bindings'),
                 # RawData.processing 关联该表，缺表会让「删除采集任务」的级联加载直接失败
                 (DataProcessing, 'data_processing'),
-                # 数据标注模块（标签组/标签/工作/数据包/标注/AI预处理任务）
+                # 数据标注模块（标签组/标签/工作/数据包/标注/AI预处理任务/算法打标任务）
                 (AnnotationTagGroup, 'annotation_tag_groups'),
                 (AnnotationTag, 'annotation_tags'),
                 (AnnotationJob, 'annotation_jobs'),
                 (AnnotationBundle, 'annotation_bundles'),
                 (Annotation, 'annotations'),
-                (AiPreprocessTask, 'ai_preprocess_tasks')
+                (AiPreprocessTask, 'ai_preprocess_tasks'),
+                (AutoTagTask, 'auto_tag_tasks'),
+                # 依赖 annotation_tags / annotation_tag_groups 的外键，必须排在这两张表之后
+                (RawDataTag, 'raw_data_tags'),
             ]:
                 if table_name not in existing_tables:
                     try:

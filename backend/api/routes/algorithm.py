@@ -17,6 +17,7 @@ from api.schemas.algorithm import (
 from api.download_stream import streaming_object_response
 from api.routes.auth import get_current_user
 from storage.algorithm_deploy_service import get_deploy_service, BuildInProgressError
+from storage.algorithm_predict import PredictError, call_algorithm_predict, container_predict_url
 from storage.edge_package_builder import extract_edge_packages, register_edge_packages
 from storage.minio_client import MinioClient, get_minio_client, minio_client
 from typing import BinaryIO, List, Optional, Tuple
@@ -963,42 +964,19 @@ async def predict_algorithm(
     # 读取上传的图片
     image_data = await file.read()
 
-    # 构造目标容器URL（后端和容器在同一服务器，使用localhost）
-    container_port = algorithm.container_port
-    container_url = f"http://localhost:{container_port}/predict"
-    logger.info(f"[在线推理] 算法ID: {algorithm_id}, 容器URL: {container_url}")
+    logger.info(f"[在线推理] 算法ID: {algorithm_id}, 容器URL: {container_predict_url(algorithm)}")
 
-    # 发送请求到算法容器（精细区分连接错/超时错 → 不同 HTTP 状态码）
-    import httpx
-    files = {'file': (file.filename, image_data, file.content_type)}
+    # 发送请求到算法容器（连接错 / 超时错 → 不同 HTTP 状态码）
     try:
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            response = await client.post(container_url, files=files)
-    except httpx.ConnectError as e:
-        logger.error(f"[在线推理] 无法连接容器 {container_url}: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"无法连接到算法服务，请检查算法是否正常运行。容器地址: {container_url}",
-        )
-    except (httpx.TimeoutException, httpx.ReadError) as e:
-        logger.error(f"[在线推理] 容器响应超时/中断: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-            detail="算法服务响应超时，可能正在处理中，请稍后重试。",
-        )
-
-    if response.status_code != 200:
-        logger.error(f"算法容器返回错误: {response.status_code} - {response.text}")
-        raise HTTPException(
-            status_code=response.status_code,
-            detail=f"算法推理失败: {response.text}",
-        )
+        result = await call_algorithm_predict(algorithm, image_data, file.filename, file.content_type)
+    except PredictError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.message)
 
     return {
         "success": True,
         "algorithm_id": algorithm_id,
         "algorithm_name": algorithm.name,
-        "result": response.json(),
+        "result": result,
     }
 
 

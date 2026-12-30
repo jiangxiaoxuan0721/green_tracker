@@ -141,6 +141,32 @@
   gap: var(--spacing-sm);
 }
 
+/* 表格「标签」列 */
+.dv-tag-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  max-width: 260px;
+  overflow: hidden;
+}
+
+/* 「+N」折叠徽章与标签徽章同尺寸 */
+.dv-tag-more {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px var(--spacing-sm);
+  border-radius: var(--radius-full);
+  font-size: 0.75rem;
+  line-height: 1.5;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.dv-tag-empty {
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+
 /* 导出菜单样式 */
 .export-wrapper {
   position: relative;

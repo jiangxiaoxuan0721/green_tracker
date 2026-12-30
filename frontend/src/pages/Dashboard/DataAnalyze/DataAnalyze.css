@@ -80,118 +80,7 @@
   gap: var(--spacing-sm);
 }
 
-.chart-card-span-1 { grid-column: span 1; }
-.chart-card-span-2 { grid-column: span 2; }
-.chart-card-span-3 { grid-column: span 3; }
-.chart-card-span-4 { grid-column: span 4; }
-
-/* 可点击放大的外壳 */
-.chart-card-shell {
-  position: relative;
-  min-width: 0;
-  cursor: pointer;
-  outline: none;
-}
-
-.chart-card-shell:focus-visible {
-  outline: 2px solid var(--primary-color);
-  outline-offset: 2px;
-  border-radius: var(--radius-md);
-}
-
-.chart-card-shell:hover .chart-card {
-  transform: translateY(-1px);
-  box-shadow: var(--shadow-hover);
-  border-color: var(--border-light);
-}
-
-.chart-card-shell:hover .chart-card-expand-icon {
-  opacity: 1;
-}
-
-/* 图表卡片 */
-.chart-card {
-  padding: var(--spacing-sm);
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-}
-
-.chart-card .card-content {
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-}
-
-.chart-card-header {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-xs);
-  margin-bottom: var(--spacing-xs);
-  padding-bottom: 3px;
-  border-bottom: 1px solid var(--border-light);
-}
-
-.chart-card-header h3 {
-  margin: 0;
-  font-size: 0.8125rem;
-  font-weight: 600;
-  color: var(--text-primary);
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.chart-card-unit {
-  font-size: 0.6875rem;
-  color: var(--text-muted);
-  background: var(--bg-subtle);
-  padding: 1px 6px;
-  border-radius: var(--radius-sm);
-  flex-shrink: 0;
-}
-
-.chart-card-expand-icon {
-  flex-shrink: 0;
-  color: var(--text-tertiary);
-  opacity: 0;
-  transition: opacity 0.15s ease;
-}
-
-.chart-container {
-  flex: 1;
-  min-height: 0;
-}
-
-/* 查询中：分布仍是上一次结果，弱化展示 */
-.chart-card.is-querying {
-  opacity: 0.6;
-}
-
-/* 空状态图表卡片 */
-.chart-card-empty .chart-empty-state {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: var(--spacing-md) 0;
-  color: var(--text-muted);
-  gap: var(--spacing-sm);
-}
-
-.chart-empty-icon {
-  font-size: 2rem;
-  opacity: 0.5;
-}
-
-.chart-empty-state p {
-  margin: 0;
-  font-size: 0.875rem;
-}
+/* 卡片外壳（.chart-card-shell / .chart-card / .chart-card-span-*）由 ChartCard 组件自带 */
 
 /* 自定义 Tooltip */
 .chart-tooltip {
@@ -288,6 +177,106 @@
   margin-right: var(--spacing-xs);
 }
 
+/* ── 标签分析 ── */
+.analyze-tag-empty {
+  margin: 0;
+  padding: var(--spacing-md);
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+}
+
+.analyze-tag-link {
+  color: var(--primary-color);
+  text-decoration: none;
+}
+
+.analyze-tag-link:hover {
+  text-decoration: underline;
+}
+
+/* 标签分布：可点击加入筛选 */
+.tag-dist-bar {
+  cursor: pointer;
+}
+
+/* 来源构成：环形图 + 图例文字 */
+.tag-source-layout {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  min-height: 150px;
+}
+
+.tag-source-donut {
+  width: 112px;
+  height: 112px;
+  flex-shrink: 0;
+}
+
+.tag-source-center {
+  fill: var(--text-primary);
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.tag-source-center-label {
+  fill: var(--text-muted);
+  font-size: 10px;
+}
+
+.tag-source-legend {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+}
+
+.tag-source-row {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  font-size: 0.8125rem;
+  color: var(--text-secondary);
+}
+
+.tag-source-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.tag-source-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tag-source-count {
+  font-weight: 600;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.tag-source-pct {
+  min-width: 48px;
+  text-align: right;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 768px) {
+  .tag-source-donut {
+    width: 96px;
+    height: 96px;
+  }
+}
+
 /* 加载状态 */
 .loading-state {
   display: flex;
@@ -331,22 +320,11 @@
   .charts-grid {
     grid-template-columns: repeat(3, 1fr);
   }
-
-  .chart-card-span-3,
-  .chart-card-span-4 {
-    grid-column: span 3;
-  }
 }
 
 @media (max-width: 1024px) {
   .charts-grid {
     grid-template-columns: repeat(2, 1fr);
-  }
-
-  .chart-card-span-2,
-  .chart-card-span-3,
-  .chart-card-span-4 {
-    grid-column: span 2;
   }
 
   .analyze-duo {
@@ -361,13 +339,6 @@
 
   .charts-grid {
     grid-template-columns: 1fr;
-  }
-
-  .chart-card-span-1,
-  .chart-card-span-2,
-  .chart-card-span-3,
-  .chart-card-span-4 {
-    grid-column: span 1;
   }
 
   .chart-bar-label {

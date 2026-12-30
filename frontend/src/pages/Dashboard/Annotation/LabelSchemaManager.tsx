@@ -12,13 +12,25 @@ const GROUP_COLORS = [
 ]
 
 /**
- * 标签组管理：新建/编辑标签组（名称、主题色、适用子类型），
- * 组下新建/删除标签。组内标签互相排斥（单选），被引用的标签删除时自动转为停用。
+ * 标签组管理：新建/编辑标签组（名称、主题色、单选/多选、适用子类型），
+ * 组下新建/删除标签与拖拽排序。被引用的标签删除时自动转为停用。
+ * 传入 groups 时由父级下发数据（嵌入右栏使用），不传时自行加载。
  */
-const LabelSchemaManager = ({ onGroupsChanged }: { onGroupsChanged?: () => void }) => {
+const LabelSchemaManager = ({
+  groups,
+  embedded = false,
+  onGroupsChanged
+}: {
+  groups?: AnnotationTagGroup[];
+  /** 嵌入右栏时的紧凑模式：不显示长说明文字 */
+  embedded?: boolean;
+  onGroupsChanged?: () => void;
+}) => {
   const { success: showSuccess, error: showError } = useToast()
-  const [groups, setGroups] = useState<AnnotationTagGroup[]>([])
+  const controlled = groups !== undefined
+  const [ownGroups, setOwnGroups] = useState<AnnotationTagGroup[]>([])
   const [loading, setLoading] = useState(false)
+  const data = controlled ? groups : ownGroups
 
   // 新建/编辑组表单（editingGroupId 为 null 表示新建）
   const [showGroupModal, setShowGroupModal] = useState(false)
@@ -26,13 +38,14 @@ const LabelSchemaManager = ({ onGroupsChanged }: { onGroupsChanged?: () => void 
   const [groupForm, setGroupForm] = useState({
     name: '',
     color: GROUP_COLORS[0],
-    scope_subtypes: [] as string[]
+    scope_subtypes: [] as string[],
+    selection_mode: 'single' as 'single' | 'multi'
   })
   const [savingGroup, setSavingGroup] = useState(false)
 
   const openCreateGroup = () => {
     setEditingGroupId(null)
-    setGroupForm({ name: '', color: GROUP_COLORS[0], scope_subtypes: [] })
+    setGroupForm({ name: '', color: GROUP_COLORS[0], scope_subtypes: [], selection_mode: 'single' })
     setShowGroupModal(true)
   }
 
@@ -41,7 +54,8 @@ const LabelSchemaManager = ({ onGroupsChanged }: { onGroupsChanged?: () => void 
     setGroupForm({
       name: group.name,
       color: group.color || GROUP_COLORS[0],
-      scope_subtypes: [...group.scope_subtypes]
+      scope_subtypes: [...group.scope_subtypes],
+      selection_mode: group.selection_mode === 'multi' ? 'multi' : 'single'
     })
     setShowGroupModal(true)
   }
@@ -74,9 +88,14 @@ const LabelSchemaManager = ({ onGroupsChanged }: { onGroupsChanged?: () => void 
   const [tagDrafts, setTagDrafts] = useState<Record<string, string>>({})
 
   const loadGroups = async () => {
+    if (controlled) {
+      // 数据由父级下发：只通知父级刷新
+      onGroupsChanged?.()
+      return
+    }
     setLoading(true)
     try {
-      setGroups(await annotationService.getTagGroups())
+      setOwnGroups(await annotationService.getTagGroups())
       onGroupsChanged?.()
     } catch (err) {
       showError(`加载标签组失败：${errMsg(err)}`)
@@ -97,7 +116,8 @@ const LabelSchemaManager = ({ onGroupsChanged }: { onGroupsChanged?: () => void 
       const payload = {
         name: groupForm.name.trim(),
         color: groupForm.color,
-        scope_subtypes: groupForm.scope_subtypes
+        scope_subtypes: groupForm.scope_subtypes,
+        selection_mode: groupForm.selection_mode
       }
       if (editingGroupId) {
         await annotationService.updateTagGroup(editingGroupId, payload)
@@ -108,7 +128,7 @@ const LabelSchemaManager = ({ onGroupsChanged }: { onGroupsChanged?: () => void 
       }
       setShowGroupModal(false)
       setEditingGroupId(null)
-      setGroupForm({ name: '', color: GROUP_COLORS[0], scope_subtypes: [] })
+      setGroupForm({ name: '', color: GROUP_COLORS[0], scope_subtypes: [], selection_mode: 'single' })
       loadGroups()
     } catch (err) {
       showError(`保存失败：${errMsg(err)}`)
@@ -138,14 +158,16 @@ const LabelSchemaManager = ({ onGroupsChanged }: { onGroupsChanged?: () => void 
 
   // 展示顺序即时更新，并把 sort_order 物理写入数据库；失败回滚
   const commitOrder = async (groupId: string, reordered: AnnotationTagGroup['tags']) => {
-    const snapshot = groups
-    setGroups((prev) => prev.map((g) => (g.id === groupId ? { ...g, tags: reordered } : g)))
+    const snapshot = data
+    if (!controlled) {
+      setOwnGroups((prev) => prev.map((g) => (g.id === groupId ? { ...g, tags: reordered } : g)))
+    }
     try {
       await annotationService.reorderTags(groupId, reordered.map((t) => t.id))
       // 通知父级刷新，工作台右栏也按新顺序展示
       onGroupsChanged?.()
     } catch (err) {
-      setGroups(snapshot)
+      if (!controlled) setOwnGroups(snapshot)
       showError(`排序失败：${errMsg(err)}`)
     }
   }
@@ -167,7 +189,7 @@ const LabelSchemaManager = ({ onGroupsChanged }: { onGroupsChanged?: () => void 
   }
 
   const handleDrop = (groupId: string) => {
-    const group = groups.find((g) => g.id === groupId)
+    const group = data.find((g) => g.id === groupId)
     const tagId = dragTagId.current
     dragTagId.current = null
     setDraggingId(null)
@@ -215,52 +237,58 @@ const LabelSchemaManager = ({ onGroupsChanged }: { onGroupsChanged?: () => void 
   }
 
   return (
-    <div className="label-schema">
+    <div className={`label-schema ${embedded ? 'label-schema--embedded' : ''}`}>
       <div className="label-schema-toolbar">
         <Button
-          variant="primary"
+          variant={embedded ? 'outline' : 'primary'}
           icon={Plus}
           onClick={openCreateGroup}
         >
           新建标签组
         </Button>
-        <span className="label-schema-hint">
-          例如：温度标签组（过高/高/中/低/过低）、叶绿素荧光组（特征明显/一般/不明显）——组内标签互相排斥
-        </span>
+        {!embedded && (
+          <span className="label-schema-hint">
+            例如：温度标签组（过高/高/中/低/过低）、叶绿素荧光组（特征明显/一般/不明显）——组内标签互相排斥
+          </span>
+        )}
       </div>
 
       {loading ? (
         <div className="label-schema-loading">加载中...</div>
-      ) : groups.length === 0 ? (
+      ) : data.length === 0 ? (
         <div className="label-schema-empty">
           还没有标签组。先创建标签组，再在组下添加标签，之后就能在标注工作里启用它们。
         </div>
       ) : (
         <div className="label-schema-list">
-          {groups.map((group) => (
+          {data.map((group) => (
             <div key={group.id} className="label-schema-group">
               <div className="label-schema-group-header">
                 <span className="label-schema-dot" style={{ background: group.color || '#22c55e' }} />
                 <h4>{group.name}</h4>
                 <span className="label-schema-meta">
+                  {group.selection_mode === 'multi' ? '多选' : '单选'}
                   {group.scope_subtypes.length > 0 &&
-                    `适用: ${group.scope_subtypes.map((v) => DATA_SUBTYPE_LABELS[v] || v).join('、')}`}
+                    ` · 适用: ${group.scope_subtypes.map((v) => DATA_SUBTYPE_LABELS[v] || v).join('、')}`}
                 </span>
-                <button
-                  className="label-schema-remove"
-                  onClick={() => openEditGroup(group)}
-                  aria-label={`编辑标签组 ${group.name}`}
-                  title="编辑（名称/主题色/生效范围）"
-                >
-                  <Pencil size={14} />
-                </button>
-                <button
-                  className="label-schema-remove"
-                  onClick={() => handleDeleteGroup(group.id, group.name)}
-                  aria-label={`删除标签组 ${group.name}`}
-                >
-                  <Trash2 size={14} />
-                </button>
+                <span className="label-schema-actions">
+                  <button
+                    className="label-schema-edit"
+                    onClick={() => openEditGroup(group)}
+                    aria-label={`编辑标签组 ${group.name}`}
+                    title="编辑（名称/主题色/生效范围）"
+                  >
+                    <Pencil size={14} />
+                  </button>
+                  <button
+                    className="label-schema-remove"
+                    onClick={() => handleDeleteGroup(group.id, group.name)}
+                    aria-label={`删除标签组 ${group.name}`}
+                    title="删除标签组"
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </span>
               </div>
               <div className="label-schema-tags">
                 {group.tags.map((tag, index) => (
@@ -358,6 +386,25 @@ const LabelSchemaManager = ({ onGroupsChanged }: { onGroupsChanged?: () => void 
             onChange={(e: { target: { value: any } }) => setGroupForm((prev) => ({ ...prev, name: e.target.value }))}
             placeholder="如：温度标签组"
           />
+          <div className="label-schema-form-row">
+            <label>组内标签的选择方式</label>
+            <div className="label-schema-mode">
+              <button
+                type="button"
+                className={`label-schema-mode-btn ${groupForm.selection_mode === 'single' ? 'label-schema-mode-btn--active' : ''}`}
+                onClick={() => setGroupForm((prev) => ({ ...prev, selection_mode: 'single' }))}
+              >
+                单选（互斥）
+              </button>
+              <button
+                type="button"
+                className={`label-schema-mode-btn ${groupForm.selection_mode === 'multi' ? 'label-schema-mode-btn--active' : ''}`}
+                onClick={() => setGroupForm((prev) => ({ ...prev, selection_mode: 'multi' }))}
+              >
+                多选（可叠加）
+              </button>
+            </div>
+          </div>
           <div className="label-schema-multiselect" ref={scopeRef}>
             <label>适用的数据子类型（可多选，留空表示全部）</label>
             <button

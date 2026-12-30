@@ -5,9 +5,10 @@
 注意：每个用户有独立的数据库，因此不需要 user_id 过滤
 """
 
-from sqlalchemy import desc, Float, func, and_, or_
+from sqlalchemy import desc, Float, func, or_
 from sqlalchemy.orm import Session
 from database.db_models.user_models import RawData, RawDataTag, CollectionSession, Device, Field
+from database.db_services import raw_data_query
 from typing import Optional, List, Dict, Any
 from datetime import datetime
 
@@ -182,7 +183,10 @@ def get_raw_data_list_for_frontend(
     data_type: Optional[str] = None,
     data_subtype: Optional[str] = None,
     start_time: Optional[datetime] = None,
-    end_time: Optional[datetime] = None
+    end_time: Optional[datetime] = None,
+    tag_ids: Optional[List[str]] = None,
+    tag_match: str = "any",
+    free_tags: Optional[List[str]] = None
 ) -> Dict[str, Any]:
     """
     获取原始数据列表（前端展示）
@@ -196,40 +200,28 @@ def get_raw_data_list_for_frontend(
         data_subtype: 数据子类型过滤
         start_time: 采集时间下界（含）
         end_time: 采集时间上界（含）
+        tag_ids: 标签组体系中的标签ID列表（按标签筛选）
+        tag_match: 多个标签之间 any=满足任一 / all=全部满足
+        free_tags: 自由文本标签 ["类别:值", ...]
 
     Returns:
-        Dict[str, Any]: 分页数据列表和分页信息
+        Dict[str, Any]: 分页数据列表（每条含 tags）和分页信息
     """
-    # 构建查询，先查询原始数据
-    query = db.query(RawData)
+    from database.db_services import raw_data_tag_service as tag_service
 
-    # 添加过滤条件
-    if session_id:
-        try:
-            # 支持多个session_id（逗号分隔）
-            if ',' in str(session_id):
-                session_ids = [s.strip() for s in str(session_id).split(',') if s.strip()]
-                if session_ids:
-                    query = query.filter(RawData.session_id.in_(session_ids))
-            else:
-                # 单个session_id
-                session_str = str(session_id)
-                query = query.filter(RawData.session_id == session_str)
-        except Exception as e:
-            print(f"[后端RawDataService] 处理会话ID时出错: {session_id}, 错误: {e}")
-            return {"items": [], "pagination": {"page": page, "page_size": page_size, "total_count": 0, "total_pages": 0}}
-
-    if data_type:
-        query = query.filter(RawData.data_type == data_type)
-
-    if data_subtype:
-        query = query.filter(RawData.data_subtype == data_subtype)
-
-    if start_time:
-        query = query.filter(RawData.capture_time >= start_time)
-
-    if end_time:
-        query = query.filter(RawData.capture_time <= end_time)
+    # 与标注建工作共用同一套筛选语义
+    session_ids = [s.strip() for s in str(session_id).split(',') if s.strip()] if session_id else None
+    query = raw_data_query.build_raw_data_query(
+        db,
+        session_ids=session_ids,
+        data_types=[data_type] if data_type else None,
+        data_subtype=data_subtype,
+        start_time=start_time,
+        end_time=end_time,
+        tag_ids=tag_ids,
+        tag_match=tag_match,
+        free_tags=free_tags,
+    )
 
     # 计算总数
     total_count = query.count()
@@ -237,6 +229,9 @@ def get_raw_data_list_for_frontend(
     # 分页
     offset = (page - 1) * page_size
     raw_data_list = query.order_by(desc(RawData.capture_time)).offset(offset).limit(page_size).all()
+
+    # 批量取每条数据的全部标签（一次 IN 查询）
+    tags_map = tag_service.attach_tags(db, [item.id for item in raw_data_list])
 
     # 批量预加载所有关联的 CollectionSession（消除 N+1 查询）
     session_ids = set()
@@ -300,7 +295,8 @@ def get_raw_data_list_for_frontend(
             "quality_score": raw_data_item.quality_score,
             "capture_time": raw_data_item.capture_time.isoformat() if raw_data_item.capture_time is not None else None,
             "is_valid": raw_data_item.is_valid,
-            "object_key": raw_data_item.object_key  # 添加object_key字段供前端使用
+            "object_key": raw_data_item.object_key,  # 添加object_key字段供前端使用
+            "tags": tags_map.get(str(raw_data_item.id), [])
         })
 
     # 构建分页信息
@@ -446,9 +442,20 @@ def add_raw_data_tag(
         source: 标签来源
 
     Returns:
-        str: 创建的标签ID，失败返回None
+        str: 创建的标签ID，失败返回None。同一数据上已有相同的 (类别, 值, 来源) 标签时
+        不重复插入，直接返回已有标签的ID
     """
     try:
+        existing = db.query(RawDataTag).filter(
+            RawDataTag.raw_data_id == str(raw_data_id),
+            RawDataTag.tag_category == tag_category,
+            RawDataTag.tag_value == tag_value,
+            RawDataTag.source == source,
+            RawDataTag.tag_id.is_(None),
+        ).first()
+        if existing:
+            return str(existing.id)
+
         # 直接使用字符串ID，不转换为UUID，因为数据库字段是String类型
         new_tag = RawDataTag(
             raw_data_id=str(raw_data_id),
@@ -558,7 +565,10 @@ def get_raw_data_statistics(
     data_type: Optional[str] = None,
     data_subtype: Optional[str] = None,
     start_time: Optional[datetime] = None,
-    end_time: Optional[datetime] = None
+    end_time: Optional[datetime] = None,
+    tag_ids: Optional[List[str]] = None,
+    tag_match: str = "any",
+    free_tags: Optional[List[str]] = None
 ) -> Dict[str, Any]:
     """
     获取原始数据的统计信息（用于数据分析页面）
@@ -570,6 +580,7 @@ def get_raw_data_statistics(
         data_subtype: 数据子类型过滤（可选）
         start_time: 开始时间（可选）
         end_time: 结束时间（可选）
+        tag_ids / tag_match / free_tags: 按标签筛选（可选，含义同列表接口）
 
     Returns:
         统计信息字典，包含：
@@ -581,31 +592,19 @@ def get_raw_data_statistics(
         - session_count: 涉及的会话数量
     """
     try:
-        from sqlalchemy import func, and_
+        from sqlalchemy import func
 
-        query = db.query(RawData)
-
-        # 过滤会话ID列表
-        if session_ids and len(session_ids) > 0:
-            query = query.filter(RawData.session_id.in_(session_ids))
-
-        # 过滤数据类型
-        if data_type:
-            query = query.filter(RawData.data_type == data_type)
-
-        # 过滤数据子类型
-        if data_subtype:
-            query = query.filter(RawData.data_subtype == data_subtype)
-
-        # 过滤时间范围
-        if start_time or end_time:
-            time_filter = []
-            if start_time:
-                time_filter.append(RawData.capture_time >= start_time)
-            if end_time:
-                time_filter.append(RawData.capture_time <= end_time)
-            if time_filter:
-                query = query.filter(and_(*time_filter))
+        query = raw_data_query.build_raw_data_query(
+            db,
+            session_ids=session_ids,
+            data_types=[data_type] if data_type else None,
+            data_subtype=data_subtype,
+            start_time=start_time,
+            end_time=end_time,
+            tag_ids=tag_ids,
+            tag_match=tag_match,
+            free_tags=free_tags,
+        )
 
         # 统计总记录数
         total_records = query.count()
@@ -647,24 +646,10 @@ def get_raw_data_statistics(
                 if row.max_value is not None:
                     max_values[row.data_subtype] = row.max_value
 
-        # 统计涉及的会话数量
-        session_count_query = db.query(func.count(func.distinct(RawData.session_id)))
-        if session_ids and len(session_ids) > 0:
-            session_count_query = session_count_query.filter(RawData.session_id.in_(session_ids))
-        if data_type:
-            session_count_query = session_count_query.filter(RawData.data_type == data_type)
-        if data_subtype:
-            session_count_query = session_count_query.filter(RawData.data_subtype == data_subtype)
-        if start_time or end_time:
-            time_filter = []
-            if start_time:
-                time_filter.append(RawData.capture_time >= start_time)
-            if end_time:
-                time_filter.append(RawData.capture_time <= end_time)
-            if time_filter:
-                session_count_query = session_count_query.filter(and_(*time_filter))
-
-        session_count = session_count_query.scalar() or 0
+        # 统计涉及的会话数量：直接复用上面的已筛选查询，避免漏掉标签条件
+        session_count = query.with_entities(
+            func.count(func.distinct(RawData.session_id))
+        ).scalar() or 0
 
         return {
             "total_records": total_records,
@@ -842,7 +827,10 @@ def get_timeseries_data(
     data_subtypes: Optional[List[str]] = None,
     start_time: Optional[datetime] = None,
     end_time: Optional[datetime] = None,
-    limit: int = 200
+    limit: int = 200,
+    tag_ids: Optional[List[str]] = None,
+    tag_match: str = "any",
+    free_tags: Optional[List[str]] = None
 ) -> Dict[str, Any]:
     """
     获取时序数据，用于折线图展示
@@ -856,6 +844,7 @@ def get_timeseries_data(
         start_time: 开始时间
         end_time: 结束时间
         limit: 每个子类型最多返回的数据点数
+        tag_ids / tag_match / free_tags: 按标签筛选（可选，含义同列表接口）
 
     Returns:
         {
@@ -886,6 +875,11 @@ def get_timeseries_data(
 
         if end_time:
             query = query.filter(RawData.capture_time <= end_time)
+
+        from database.db_services import raw_data_tag_service as tag_service
+        tag_clause = tag_service.tag_filter_clause(tag_ids, tag_match, free_tags)
+        if tag_clause is not None:
+            query = query.filter(tag_clause)
 
         # 按时间升序排列，便于绘制折线图
         query = query.order_by(RawData.capture_time.asc())
